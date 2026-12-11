@@ -57,9 +57,9 @@ echo ✓ Directories checked.
 echo.
 
 :: Final Check
-if not exist models\log_transformer.keras (
-    echo ⚠ No trained model found in models/log_transformer.keras.
-    echo   You may need to train a model first or use the dashboard to trigger training.
+if not exist models\detector_bundle\bundle.json (
+    echo ⚠ No detector bundle found in models/detector_bundle.
+    echo   Train and calibrate one with new.py (see README); the dashboard cannot train.
 )
 echo.
 

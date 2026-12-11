@@ -17,6 +17,33 @@ def is_benign(labels) -> np.ndarray:
     return pd.Series(labels).fillna("").astype(str).str.strip().str.lower().isin(BENIGN_LABELS).to_numpy()
 
 
+def calibrate_threshold(benign_scores, target_fpr: float) -> float:
+    """Smallest threshold t whose FPR under the deployed rule `score >= t` on
+    these benign scores is at most target_fpr.
+
+    FPR(t) = #{s >= t} / n only changes at observed scores, and recall is
+    non-increasing in t, so this t gives the most alerts any threshold can
+    give without exceeding the target. Tied scores are counted as a block: if
+    every candidate value would exceed the budget (e.g. all scores equal), the
+    threshold is the next float above the maximum and the FPR is 0.
+    Must be fed held-out benign windows (val), never the split being reported.
+    """
+    target = float(target_fpr)
+    if not 0.0 <= target <= 1.0:
+        raise ValueError(f"target_fpr must be in [0, 1], got {target_fpr!r}")
+    s = np.asarray(benign_scores, dtype=np.float64)
+    s = s[np.isfinite(s)]
+    if len(s) == 0:
+        raise ValueError("cannot calibrate a threshold on an empty benign population")
+    values, counts = np.unique(s, return_counts=True)            # ascending
+    at_or_above = np.cumsum(counts[::-1])[::-1]                  # #{s >= values[i]}
+    budget = int(np.floor(target * len(s) + 1e-9))               # max false positives allowed
+    feasible = np.flatnonzero(at_or_above <= budget)
+    if len(feasible):
+        return float(values[feasible[0]])
+    return float(np.nextafter(values[-1], np.inf))
+
+
 def frozen_operating_point(labels, scores, threshold: float, calibration: dict | None = None) -> dict:
     benign = is_benign(labels)
     truth = ~benign
@@ -91,6 +118,48 @@ def suppression_metrics(labels, raw_alert, suppressed_alert) -> dict:
                                     (kept & is_benign(labels)).sum() <= .8 * (raw & is_benign(labels)).sum())
                                    and raw_recall - kept_recall <= .01),
     }
+
+
+def select_suppression_policy(dev_frame: pd.DataFrame, score_col: str, threshold: float,
+                              allowlist: set[str] | None, allowlist_margin: float,
+                              dedup_seconds: int = 300) -> dict:
+    """Decide on DEVELOPMENT data only whether the allowlist + cooldown policy
+    ships. The decision rule is suppression_metrics' enabled_by_default; test
+    labels never reach this function, so the policy is frozen before test."""
+    ordered = dev_frame.sort_values("timestamp", kind="stable").reset_index(drop=True)
+    raw, kept = suppression_masks(ordered, score_col, threshold, allowlist, allowlist_margin, dedup_seconds)
+    dev = suppression_metrics(ordered["Label"], raw, kept)
+    enabled = dev["enabled_by_default"]
+    return {"selection_population": "development (validation) only",
+            "enabled": enabled,
+            "allowlist": sorted(map(str, allowlist or set())) if enabled else [],
+            "allowlist_margin": float(allowlist_margin),
+            "dedup_seconds": int(dedup_seconds) if enabled else 0,
+            "candidate": {"allowlist_size": len(allowlist or ()), "dedup_seconds": int(dedup_seconds)},
+            "development_metrics": dev}
+
+
+def evaluate_policy(frame: pd.DataFrame, score_col: str, threshold: float, policy: dict) -> dict:
+    """Frozen-test metrics for the raw threshold and for the deployed policy."""
+    ordered = frame.sort_values("timestamp", kind="stable").reset_index(drop=True)
+    raw, kept = suppression_masks(ordered, score_col, threshold, set(policy["allowlist"]),
+                                  policy["allowlist_margin"], policy["dedup_seconds"])
+    labels = ordered["Label"]
+    return {"raw_threshold": _mask_operating_point(labels, raw),
+            "deployed_policy": _mask_operating_point(labels, kept),
+            "suppression": suppression_metrics(labels, raw, kept)}
+
+
+def _mask_operating_point(labels, alerts) -> dict:
+    benign = is_benign(labels)
+    truth, pred = ~benign, np.asarray(alerts, bool)
+    tp, fp = int((pred & truth).sum()), int((pred & benign).sum())
+    tn, fn = int((~pred & benign).sum()), int((~pred & truth).sum())
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    return {"confusion": {"tp": tp, "fp": fp, "tn": tn, "fn": fn}, "precision": precision,
+            "recall": recall, "observed_fpr": fp / (fp + tn) if fp + tn else 0.0,
+            "alerts": int(pred.sum())}
 
 
 def suppression_masks(frame: pd.DataFrame, score_col: str, threshold: float,

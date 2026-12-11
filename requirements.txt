@@ -1,6 +1,11 @@
-# Core ML/DL Framework
-tensorflow>=2.13.0
-keras>=2.13.0
+# Core ML/DL Framework -- pinned to the runtime the shipped detector bundle was
+# saved with (models/detector_bundle/model.keras records keras_version 3.15.1).
+# Keras only reads archives written by the same or an older Keras; older
+# versions reject newer layer-config fields (MultiHeadAttention use_gate /
+# sliding_window). Change these only together with retraining the bundle and
+# re-running tests/test_real_bundle_smoke.py.
+tensorflow==2.21.0
+keras==3.15.1
 
 # API & Web Framework
 flask>=2.3.0

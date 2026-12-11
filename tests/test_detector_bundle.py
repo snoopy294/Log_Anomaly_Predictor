@@ -58,8 +58,7 @@ def test_flask_and_offline_use_identical_runtime_scoring(monkeypatch):
 
     served = DetectorRuntime(_bundle(), FakeModel())
     monkeypatch.setattr(backend, "DETECTOR_RUNTIME", served)
-    monkeypatch.setattr(backend, "TOKENIZER", {"PAD": 0, "UNK": 1})
-    backend.EVENT_BUFFER.clear()
+    backend.reset_serving_state()
     responses = [backend.app.test_client().post("/api/events/ingest", json=event).get_json()
                  for event in events]
     actual = responses[-1]["anomaly_score"]

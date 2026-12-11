@@ -1,39 +1,40 @@
 #!/usr/bin/env python3
 """
-backend.py — Flask REST API
-----------------------------
-Connects frontend.html (the dashboard) to the new.py pipeline and model.py.
+backend.py — Flask REST API serving one versioned detector bundle
+------------------------------------------------------------------
+Detectors are trained and calibrated by new.py and loaded here as a bundle;
+this server never trains.
+
+State ownership
+    All live state (each entity's context, suppression cooldowns, alerts,
+    counters, timeline) lives in this one process. Run exactly one server
+    process; threads are fine (Flask's threaded server, or
+    `gunicorn -w 1 --threads 8 backend:app`). Several worker processes would
+    each see a disjoint subset of an entity's events and break causal scoring.
+    To scale out, shard entities across independent single-process instances
+    (e.g. hash entity_id at the load balancer) so each entity has one owner.
 """
 
-import os
 import json
-import time
+import math
+import os
+import threading
+
+from collections import OrderedDict, deque
+from datetime import datetime, timezone
+from typing import Dict, List, Optional
+
 import numpy as np
 import pandas as pd
-from flask import Flask, request, jsonify, send_file, Response
+from flask import Flask, jsonify, request, send_file
 from flask_cors import CORS
-import tensorflow as tf
-from tensorflow import keras
-from datetime import datetime, timedelta
-import queue
-from typing import Dict, List, Optional
-import pickle
-import sys
 
-# Import training pipeline from new.py and improved model from model.py
-from new import (
-    load_and_adapt_events, filter_entities,
-    split_time_within_groups, fit_dst_vocab, fit_bytes_bins,
-    make_token_strings, build_vocab_from_buckets,
-    make_sequences_from_events, build_transformer_next_event_model,
-)
-from model import (
-    build_improved_transformer_model,
-    get_important_events
-)
-from detector_bundle import DetectorRuntime, load_detector_bundle
+from detector_bundle import DetectorRuntime, bundle_event_schema, load_detector_bundle
+from model import get_important_events
+from preprocessing import EVENT_SCHEMA, EventValidationError, event_types_from_vocabulary, normalize_event
 
 DEFAULT_CORS_ORIGINS = "http://localhost:5000,http://127.0.0.1:5000"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def cors_origins_from_env(environ=os.environ) -> List[str]:
@@ -55,55 +56,146 @@ def server_settings_from_env(environ=os.environ) -> Dict:
 
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 64 * 1024  # one event is a few hundred bytes
 CORS(app, origins=cors_origins_from_env())
 
-# Global model and configuration
+# Loaded detector (set by load_model_and_config)
 MODEL = None
 MODEL_META = None
 VOCAB = None
-TOKENIZER = None
-ENTITY_STATS = None
-DETECTOR_RUNTIME = None
-EVENT_BUFFER = {}  # Store recent events per entity
-ALERT_QUEUE = queue.Queue()
+DETECTOR_RUNTIME: Optional[DetectorRuntime] = None
 
-# Training state — tracks real accuracy from training
-TRAINING_STATE = {
-    "is_training": False,
-    "progress": "",
-    "roc_auc": None,
-    "pr_auc": None,
-    "accuracy": 0.0,      # keep for backward compat but don't show as headline
-    "top5_accuracy": 0.0,
-    "last_trained": None,
-    "error": None,
-}
-
-# Performance tracking
-PREVIOUS_STATS = {"totalEvents": 0, "anomaliesDetected": 0, "activeEntities": 0}
-PERFORMANCE_METRICS = {
-    "inference_latency_samples": [],  # last N latency measurements in ms
-    "total_events_scored": 0,
-    "anomalies_flagged": 0,
-}
-
-# Configuration
 CONFIG = {
     "out_dir": "outputs",
-    "max_buffer_size": 1000,
-    "alert_threshold": 3.0,
+    "alert_threshold": None,
     "bundle_path": os.environ.get("DETECTOR_BUNDLE_PATH", "models/detector_bundle"),
+    "max_entities": int(os.environ.get("BACKEND_MAX_ENTITIES", "50000")),
+    "max_alerts": int(os.environ.get("BACKEND_MAX_ALERTS", "1000")),
+    "history_hours": 7 * 24,
 }
 
 
 # ============================================
-# CUSTOM LAYERS
+# SERVING STATE (alerts, counters, timeline)
 # ============================================
 
-@keras.utils.register_keras_serializable()
-class TakeLastToken(keras.layers.Layer):
-    def call(self, x):
-        return x[:, -1, :]
+def _iso(ts) -> Optional[str]:
+    if ts is None:
+        return None
+    return pd.Timestamp(ts).isoformat()
+
+
+def _hour_key(ts: datetime) -> int:
+    return int(ts.timestamp() // 3600)
+
+
+def severity(score: float, threshold: float) -> str:
+    """How far past its threshold an alert is, as a ratio of the threshold.
+    Only alerts (score >= threshold) get a severity."""
+    ratio = score / threshold if threshold > 0 else math.inf
+    return "high" if ratio >= 2.0 else "medium" if ratio >= 1.5 else "low"
+
+
+class ServingState:
+    """Dashboard-facing record of everything the runtime scored. Reads never
+    consume anything; every counter is cumulative since the server started."""
+
+    def __init__(self, max_alerts: int = 1000, history_hours: int = 168, latency_samples: int = 100):
+        self._lock = threading.Lock()
+        self.max_alerts = max_alerts
+        self.history_hours = history_hours
+        self.alerts: "OrderedDict[int, dict]" = OrderedDict()
+        self.next_alert_id = 1
+        self.events_ingested = 0
+        self.events_scored = 0
+        self.anomalies_flagged = 0
+        self.suppressed = 0
+        self.latency_ms = deque(maxlen=latency_samples)
+        # hour key -> {"events", "scored", "anomalies", "nll_sum"} keyed by server receive time
+        self.hours: Dict[int, Dict[str, float]] = {}
+
+    def record(self, event: dict, result: Optional[dict], received_at: datetime) -> Optional[int]:
+        with self._lock:
+            self.events_ingested += 1
+            key = _hour_key(received_at)
+            bucket = self.hours.setdefault(key, {"events": 0, "scored": 0, "anomalies": 0, "nll_sum": 0.0})
+            bucket["events"] += 1
+            for old in [k for k in self.hours if k <= key - self.history_hours]:
+                del self.hours[old]
+            if result is None:
+                return None
+            self.events_scored += 1
+            bucket["scored"] += 1
+            bucket["nll_sum"] += float(result["nll"])
+            if result.get("batch_one_latency_ms") is not None:
+                self.latency_ms.append(float(result["batch_one_latency_ms"]))
+            if result.get("suppressed"):
+                self.suppressed += 1
+            if not result["is_anomaly"]:
+                return None
+            self.anomalies_flagged += 1
+            bucket["anomalies"] += 1
+            alert_id = self.next_alert_id
+            self.next_alert_id += 1
+            self.alerts[alert_id] = {
+                "id": alert_id,
+                "entity_id": event["entity_id"],
+                "event": {"event_type": event["event_type"], "dst_id": event["dst_id"],
+                          "bytes": event["bytes"], "timestamp": _iso(event["timestamp"])},
+                "received_at": received_at.isoformat(),
+                "score": float(result["score"]),
+                "threshold": float(result["threshold"]),
+                "nll": float(result["nll"]),
+                "nll_z": float(result["nll_z"]),
+                "top_contributing_feature": result["top_contributing_feature"],
+                "score_variant": result.get("score_variant"),
+                "feature_contributions": result.get("feature_contributions"),
+                "context_token_ids": result.get("context_token_ids"),
+                "target_token_id": result.get("target_token_id"),
+                "model_version": result.get("model_version"),
+            }
+            while len(self.alerts) > self.max_alerts:
+                self.alerts.popitem(last=False)
+            return alert_id
+
+    def alert(self, alert_id: int) -> Optional[dict]:
+        with self._lock:
+            return self.alerts.get(alert_id)
+
+    def recent_alerts(self, limit: int) -> List[dict]:
+        with self._lock:
+            return list(reversed(self.alerts.values()))[:limit]
+
+    def timeline(self, hours: int, now: datetime) -> List[dict]:
+        """Complete UTC hour buckets ending with the current hour."""
+        current = _hour_key(now)
+        with self._lock:
+            out = []
+            for key in range(current - hours + 1, current + 1):
+                b = self.hours.get(key, {"events": 0, "scored": 0, "anomalies": 0, "nll_sum": 0.0})
+                out.append({
+                    "bucket_start": datetime.fromtimestamp(key * 3600, tz=timezone.utc).isoformat(),
+                    "events": int(b["events"]),
+                    "scored": int(b["scored"]),
+                    "anomalies": int(b["anomalies"]),
+                    "mean_nll": (b["nll_sum"] / b["scored"]) if b["scored"] else None,
+                })
+            return out
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {"events_ingested": self.events_ingested, "events_scored": self.events_scored,
+                    "anomalies_flagged": self.anomalies_flagged, "suppressed": self.suppressed,
+                    "latency_ms": list(self.latency_ms)}
+
+
+SERVING = ServingState(CONFIG["max_alerts"], CONFIG["history_hours"])
+
+
+def reset_serving_state() -> None:
+    global SERVING
+    SERVING = ServingState(CONFIG["max_alerts"], CONFIG["history_hours"])
+
 
 # ============================================
 # INITIALIZATION
@@ -112,7 +204,7 @@ class TakeLastToken(keras.layers.Layer):
 def load_model_and_config():
     """Load the versioned detector bundle. Detectors are trained and calibrated
     exclusively by new.py; there is no legacy raw-.keras loading path."""
-    global MODEL, MODEL_META, ENTITY_STATS, VOCAB, TOKENIZER, DETECTOR_RUNTIME
+    global MODEL, MODEL_META, VOCAB, DETECTOR_RUNTIME
 
     bundle_path = CONFIG["bundle_path"]
     if not os.path.exists(os.path.join(bundle_path, "bundle.json")):
@@ -120,115 +212,49 @@ def load_model_and_config():
         return
 
     try:
-        MODEL_META, MODEL = load_detector_bundle(bundle_path)
-        DETECTOR_RUNTIME = DetectorRuntime(MODEL_META, MODEL)
-        VOCAB = MODEL_META["vocabulary"]
-        TOKENIZER = DETECTOR_RUNTIME.token_map.copy()
-        TOKENIZER.update({"PAD": 0, "UNK": 1})
-        ENTITY_STATS = pd.DataFrame(MODEL_META["entity_nll_stats"])
-        CONFIG["alert_threshold"] = float(MODEL_META["threshold"])
-        print(f"+ Detector bundle {MODEL_META['model_version']} loaded from {bundle_path}")
+        meta, model = load_detector_bundle(bundle_path)
     except Exception as e:
         raise RuntimeError(f"detector bundle failed validation: {e}") from e
+    MODEL_META, MODEL = meta, model
+    DETECTOR_RUNTIME = DetectorRuntime(MODEL_META, MODEL, max_entities=CONFIG["max_entities"])
+    VOCAB = MODEL_META["vocabulary"]
+    CONFIG["alert_threshold"] = float(MODEL_META["threshold"])
+    reset_serving_state()
+    print(f"+ Detector bundle {MODEL_META['model_version']} loaded from {bundle_path}")
 
 
 # ============================================
-# UTILITY FUNCTIONS
+# HELPERS
 # ============================================
 
 def tokenize_event(event: Dict) -> int:
-    """Convert event to token ID via the shared DetectorRuntime. Returns UNK (1)
-    if no detector bundle is loaded."""
+    """Token id via the shared DetectorRuntime; UNK (1) if no bundle is loaded."""
     if DETECTOR_RUNTIME is None:
         return 1
     return DETECTOR_RUNTIME.token_id(event)
 
 
-def get_entity_buffer(entity_id: str) -> List[Dict]:
-    """Get event buffer for entity"""
-    if entity_id not in EVENT_BUFFER:
-        EVENT_BUFFER[entity_id] = []
-    return EVENT_BUFFER[entity_id]
+def token_name(token_id: int) -> str:
+    if DETECTOR_RUNTIME is not None:
+        return DETECTOR_RUNTIME.token_name(token_id)
+    vocab = VOCAB or []
+    return vocab[token_id - 2] if 2 <= token_id < len(vocab) + 2 else ("PAD" if token_id == 0 else "UNK")
 
 
-def add_event_to_buffer(entity_id: str, event: Dict):
-    """Add event to entity buffer"""
-    # Ensure initialized
-    if TOKENIZER is None:
-        load_model_and_config()
-        
-    if TOKENIZER is None:
-        # Fallback if still failed
-        print("Warning: Tokenizer not initialized, skipping event ingest")
-        return
-
-    buffer = get_entity_buffer(entity_id)
-    buffer.append({
-        "timestamp": event.get("timestamp", datetime.now().isoformat()),
-        "token_id": tokenize_event(event),
-        "raw_event": event
-    })
-    
-    # Keep buffer size manageable
-    if len(buffer) > CONFIG["max_buffer_size"]:
-        EVENT_BUFFER[entity_id] = buffer[-CONFIG["max_buffer_size"]:]
-
-
-def predict_next_event(entity_id: str, return_top_k: int = 5) -> Optional[Dict]:
-    """Predict next event for entity"""
-    if MODEL is None or MODEL_META is None:
+def _json_body():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
         return None
-    
-    buffer = get_entity_buffer(entity_id)
-    seq_len = MODEL_META.get("seq_len", 64)
-    
-    if len(buffer) < seq_len:
-        return None
-    
-    # Get last seq_len events
-    recent = buffer[-seq_len:]
-    X = np.array([e["token_id"] for e in recent], dtype=np.int32).reshape(1, -1)
-    
-    # Predict with latency tracking
-    t0 = time.perf_counter()
-    probs = MODEL.predict(X, verbose=0)[0]
-    latency_ms = (time.perf_counter() - t0) * 1000
-    PERFORMANCE_METRICS["inference_latency_samples"].append(latency_ms)
-    # Keep only last 100 samples
-    if len(PERFORMANCE_METRICS["inference_latency_samples"]) > 100:
-        PERFORMANCE_METRICS["inference_latency_samples"] = PERFORMANCE_METRICS["inference_latency_samples"][-100:]
-    
-    # Get top-k
-    top_indices = np.argsort(probs)[-return_top_k:][::-1]
-    top_probs = probs[top_indices]
-    
-    # Map indices to event names
-    top_events = []
-    for idx, prob in zip(top_indices, top_probs):
-        if idx == 0:
-            event_name = "PAD"
-        elif idx == 1:
-            event_name = "UNK"
-        elif idx - 2 < len(VOCAB):
-            event_name = VOCAB[idx - 2]
-        else:
-            event_name = "UNK"
-        
-        top_events.append({
-            "event": event_name,
-            "probability": float(prob)
-        })
-    
-    return {
-        "entity_id": entity_id,
-        "timestamp": recent[-1]["timestamp"],
-        "top_predictions": top_events,
-        "entropy": float(-(probs * np.log(probs + 1e-10)).sum())
-    }
+    return body
+
+
+def _no_detector():
+    return jsonify({"error": "No detector bundle is loaded; scoring is unavailable.",
+                    "status": "unavailable"}), 503
 
 
 def compute_anomaly_score(entity_id: str, actual_event: Dict) -> Optional[Dict]:
-    """Compute anomaly score for actual next event via the shared DetectorRuntime.
+    """Score one event via the shared DetectorRuntime (no dashboard recording).
     Returns None if no detector bundle is loaded — there is no legacy fallback."""
     if DETECTOR_RUNTIME is None:
         return None
@@ -237,232 +263,195 @@ def compute_anomaly_score(entity_id: str, actual_event: Dict) -> Optional[Dict]:
     return DETECTOR_RUNTIME.score_event(event, update=True)
 
 
+def _public_result(result: dict) -> dict:
+    out = {k: v for k, v in result.items() if k not in {"context_token_ids", "target_token_id"}}
+    out["timestamp"] = _iso(result["timestamp"])
+    return out
+
+
 # ============================================
 # API ENDPOINTS
 # ============================================
 
 @app.route('/api/health', methods=['GET'])
 def health_check():
-    """Health check endpoint"""
     return jsonify({
         "status": "healthy",
         "model_loaded": MODEL is not None,
         "model_version": MODEL_META.get("model_version") if MODEL_META else None,
         "warm_up_state": ("warm" if DETECTOR_RUNTIME and DETECTOR_RUNTIME.warmed_up else "cold"),
         "batch_one_latency_ms": DETECTOR_RUNTIME.last_latency_ms if DETECTOR_RUNTIME else None,
-        "timestamp": datetime.now().isoformat()
+        "timestamp": datetime.now(timezone.utc).isoformat()
     })
+
+
+@app.route('/api/schema', methods=['GET'])
+def get_schema():
+    """The event schema the loaded bundle expects, for clients and the dashboard."""
+    body = {"event_schema": EVENT_SCHEMA, "model_loaded": DETECTOR_RUNTIME is not None}
+    if MODEL_META is not None:
+        body.update({
+            "bundle_event_schema": bundle_event_schema(MODEL_META),
+            "event_types": event_types_from_vocabulary(MODEL_META["vocabulary"]),
+            "seq_len": int(MODEL_META["seq_len"]),
+            "score_variant": MODEL_META["score_definition"].get("variant", "combo_score"),
+            "threshold": float(MODEL_META["threshold"]),
+        })
+    return jsonify(body)
 
 
 @app.route('/api/stats', methods=['GET'])
 def get_stats():
-    """Get system statistics"""
-    global PREVIOUS_STATS
-    
-    total_events = sum(len(buffer) for buffer in EVENT_BUFFER.values())
-    active_entities = len(EVENT_BUFFER)
-    
-    # Get recent alerts
-    alerts = []
-    while not ALERT_QUEUE.empty():
-        try:
-            alert = ALERT_QUEUE.get_nowait()
-            alerts.append(alert)
-        except queue.Empty:
-            break
-    
-    anomalies_detected = len(alerts)
-    
-    # Read detection ROC-AUC from metrics summary (preferred) or fall back
+    """System statistics. Read-only: polling never changes what it reports."""
+    snap = SERVING.snapshot()
+    now = datetime.now(timezone.utc)
+    last_two = SERVING.timeline(2, now)
+
+    def trend(current, previous):
+        if previous == 0:
+            return 0.0 if current == 0 else 100.0
+        return round((current - previous) / previous * 100, 1)
+
     model_accuracy = None
     metrics_path = os.path.join(CONFIG.get("out_dir", "outputs"), "metrics_summary.json")
     if os.path.exists(metrics_path):
         try:
-            with open(metrics_path) as _f:
-                _ms = json.load(_f)
-            _det = _ms.get("detection", {})
-            model_accuracy = _det.get("roc_auc")
-        except Exception:
+            with open(metrics_path) as fh:
+                model_accuracy = json.load(fh).get("detection", {}).get("roc_auc")
+        except (OSError, ValueError):
             pass
-    if model_accuracy is None:
-        model_accuracy = TRAINING_STATE.get("roc_auc")
-    
-    # Compute trends (% change from previous snapshot)
-    def calc_trend(current, previous):
-        if previous == 0:
-            return 0.0 if current == 0 else 100.0
-        return round(((current - previous) / previous) * 100, 1)
-    
-    events_trend = calc_trend(total_events, PREVIOUS_STATS["totalEvents"])
-    anomalies_trend = calc_trend(anomalies_detected, PREVIOUS_STATS["anomaliesDetected"])
-    entities_trend = calc_trend(active_entities, PREVIOUS_STATS["activeEntities"])
-    
-    # Update previous stats for next comparison
-    PREVIOUS_STATS = {
-        "totalEvents": total_events,
-        "anomaliesDetected": anomalies_detected,
-        "activeEntities": active_entities,
-    }
-    
-    # Compute average inference latency
-    latency_samples = PERFORMANCE_METRICS["inference_latency_samples"]
-    avg_latency_ms = round(sum(latency_samples) / len(latency_samples), 1) if latency_samples else 0.0
-    
-    # Compute anomaly rate (proxy for false positive rate without ground truth)
-    total_scored = PERFORMANCE_METRICS["total_events_scored"]
-    anomaly_rate = round((PERFORMANCE_METRICS["anomalies_flagged"] / total_scored) * 100, 2) if total_scored > 0 else 0.0
-    
-    # Get model engine name from metadata
-    engine_name = "No Model Loaded"
-    if MODEL is not None and MODEL_META is not None:
-        engine_name = MODEL_META.get("architecture", MODEL.name or "transformer").upper()
-    elif MODEL is not None:
-        engine_name = (MODEL.name or "transformer").upper()
-    
-    # Sequence length from metadata
-    seq_len = MODEL_META.get("seq_len", 0) if MODEL_META else 0
-    
+
+    latency = snap["latency_ms"]
+    scored = snap["events_scored"]
     return jsonify({
-        "totalEvents": total_events,
-        "anomaliesDetected": anomalies_detected,
-        "activeEntities": active_entities,
+        "totalEvents": snap["events_ingested"],
+        "eventsScored": scored,
+        "anomaliesDetected": snap["anomalies_flagged"],
+        "suppressedEvents": snap["suppressed"],
+        "activeEntities": DETECTOR_RUNTIME.entity_count() if DETECTOR_RUNTIME else 0,
         "modelAccuracy": model_accuracy,
-        "eventsTrend": events_trend,
-        "anomaliesTrend": anomalies_trend,
-        "entitiesTrend": entities_trend,
-        "inferenceLatencyMs": avg_latency_ms,
-        "anomalyRate": anomaly_rate,
-        "engineName": engine_name,
-        "seqLen": seq_len,
+        "eventsTrend": trend(last_two[1]["events"], last_two[0]["events"]),
+        "anomaliesTrend": trend(last_two[1]["anomalies"], last_two[0]["anomalies"]),
+        "entitiesTrend": None,
+        "inferenceLatencyMs": round(sum(latency) / len(latency), 1) if latency else 0.0,
+        "anomalyRate": round(snap["anomalies_flagged"] / scored * 100, 2) if scored else 0.0,
+        "engineName": (MODEL_META.get("architecture", "transformer").upper() if MODEL_META else "No Model Loaded"),
+        "seqLen": int(MODEL_META.get("seq_len", 0)) if MODEL_META else 0,
         "alertThreshold": CONFIG["alert_threshold"],
+        "scoreVariant": MODEL_META["score_definition"].get("variant") if MODEL_META else None,
         "modelVersion": MODEL_META.get("model_version") if MODEL_META else None,
         "warmUpState": "warm" if DETECTOR_RUNTIME and DETECTOR_RUNTIME.warmed_up else "cold",
         "batchOneLatencyMs": DETECTOR_RUNTIME.last_latency_ms if DETECTOR_RUNTIME else None,
-        "maxBufferSize": CONFIG["max_buffer_size"],
+        "maxEntities": CONFIG["max_entities"],
         "modelLoaded": MODEL is not None,
-        "timestamp": datetime.now().isoformat()
+        "timestamp": now.isoformat(),
     })
 
 
 @app.route('/api/events/ingest', methods=['POST'])
 def ingest_event():
-    """Ingest a new event"""
+    """Validate, score and record one event.
+
+    400: the event is invalid (nothing is stored). 503: no detector is loaded
+    (nothing is stored). 200: `status` is "warming_up" until the entity has
+    seq_len prior events, then "scored" with the full runtime result.
+    """
+    raw = _json_body()
+    if raw is None:
+        return jsonify({"error": "request body must be a JSON object"}), 400
     try:
-        event = request.json
-        entity_id = event.get("entity_id")
-        
-        if not entity_id:
-            return jsonify({"error": "entity_id is required"}), 400
-        
-        # The shared runtime scores against prior context, then appends the event.
-        score = compute_anomaly_score(entity_id, event)
-        add_event_to_buffer(entity_id, event)
-        
-        return jsonify({
-            "success": True,
-            "anomaly_score": score,
-            "timestamp": datetime.now().isoformat()
-        })
-        
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        event = normalize_event(raw, keep_extra=False)
+    except EventValidationError as exc:
+        return jsonify({"error": str(exc), "field": exc.field}), 400
+    runtime = DETECTOR_RUNTIME
+    if runtime is None:
+        return _no_detector()
+
+    serving = SERVING
+    outcome: Dict = {}
+
+    def record(normalized, result, context_len):
+        # Runs under the entity's lock, so dashboard history is serialized
+        # per entity exactly like the runtime's own state.
+        outcome["alert_id"] = serving.record(normalized, result, datetime.now(timezone.utc))
+        outcome["context_len"] = context_len
+
+    try:
+        result = runtime.score_event(event, details=True, on_result=record)
+    except EventValidationError as exc:
+        return jsonify({"error": str(exc), "field": exc.field}), 400
+
+    body = {
+        "success": True,
+        "status": "warming_up" if result is None else "scored",
+        "entity_id": event["entity_id"],
+        "context_events": outcome["context_len"],
+        "required_context": runtime.seq_len,
+        "anomaly_score": None if result is None else _public_result(result),
+        "alert_id": outcome["alert_id"],
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    return jsonify(body)
 
 
 @app.route('/api/predict', methods=['POST'])
 def predict():
-    """Predict next event for entity"""
-    try:
-        data = request.json
-        entity_id = data.get("entity_id")
-        top_k = data.get("top_k", 5)
-        
-        if not entity_id:
-            return jsonify({"error": "entity_id is required"}), 400
-        
-        prediction = predict_next_event(entity_id, return_top_k=top_k)
-        
-        if prediction is None:
-            return jsonify({
-                "error": "Insufficient data for prediction",
-                "message": f"Need at least {MODEL_META.get('seq_len', 64)} events"
-            }), 400
-        
-        return jsonify(prediction)
-        
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    """Top-k next events for the entity's current context."""
+    data = _json_body()
+    if data is None or not data.get("entity_id"):
+        return jsonify({"error": "entity_id is required"}), 400
+    if DETECTOR_RUNTIME is None or MODEL is None:
+        return _no_detector()
+    top_k = data.get("top_k", 5)
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or not 1 <= top_k <= len(VOCAB) + 2:
+        return jsonify({"error": f"top_k must be an integer in [1, {len(VOCAB) + 2}]"}), 400
+    entity_id = str(data["entity_id"])
+    context = DETECTOR_RUNTIME.context_token_ids(entity_id)
+    if context is None:
+        return jsonify({"error": "Insufficient data for prediction",
+                        "message": f"Need at least {DETECTOR_RUNTIME.seq_len} events"}), 409
+    probs = np.asarray(MODEL(np.asarray([context], dtype=np.int32), training=False))[0]
+    top = np.argsort(probs)[-top_k:][::-1]
+    return jsonify({
+        "entity_id": entity_id,
+        "top_predictions": [{"event": token_name(int(i)), "probability": float(probs[i])} for i in top],
+        "entropy": float(-(probs * np.log(probs + 1e-10)).sum()),
+    })
 
 
 @app.route('/api/alerts', methods=['GET'])
 def get_alerts():
-    """Get recent alerts"""
-    limit = request.args.get('limit', 50, type=int)
-    
-    # Collect alerts from queue
-    alerts = []
-    temp_alerts = []
-    
-    while not ALERT_QUEUE.empty() and len(alerts) < limit:
-        try:
-            alert = ALERT_QUEUE.get_nowait()
-            alerts.append(alert)
-            temp_alerts.append(alert)
-        except queue.Empty:
-            break
-    
-    # Put alerts back in queue
-    for alert in temp_alerts:
-        ALERT_QUEUE.put(alert)
-    
-    # Format alerts
-    formatted_alerts = []
-    for i, alert in enumerate(alerts):
-        severity = "high" if alert.get("z_score", 0) > 5 else "medium" if alert.get("z_score", 0) > 3.5 else "low"
-        
-        formatted_alerts.append({
-            "id": i + 1,
-            "timestamp": alert.get("timestamp"),
-            "entity": alert.get("entity_id"),
-            "eventType": "Unknown",  # Would need to decode from token
-            "score": alert.get("z_score", alert.get("nll", 0)),
-            "severity": severity,
-            "reason": f"Anomaly score: {alert.get('z_score', 'N/A')}"
+    """Most recent alerts first. Reading does not remove anything."""
+    limit = max(1, min(request.args.get('limit', 50, type=int) or 50, CONFIG["max_alerts"]))
+    out = []
+    for alert in SERVING.recent_alerts(limit):
+        out.append({
+            "id": alert["id"],
+            "timestamp": alert["event"]["timestamp"],
+            "received_at": alert["received_at"],
+            "entity": alert["entity_id"],
+            "eventType": alert["event"]["event_type"],
+            "peer": alert["event"]["dst_id"],
+            "score": alert["score"],
+            "threshold": alert["threshold"],
+            "severity": severity(alert["score"], alert["threshold"]),
+            "topFeature": alert["top_contributing_feature"],
+            "reason": (f"{alert['top_contributing_feature']} deviates most from the entity baseline; "
+                       f"score {alert['score']:.3f} >= threshold {alert['threshold']:.3f}"),
         })
-    
-    return jsonify(formatted_alerts)
+    return jsonify(out)
 
 
 @app.route('/api/timeline', methods=['GET'])
 def get_timeline():
-    """Get timeline data for charts"""
-    hours = request.args.get('hours', 24, type=int)
-    
-    # Generate timeline data (mock for now - would aggregate from actual events)
-    now = datetime.now()
-    timeline = []
-    
-    for i in range(hours):
-        time_point = now - timedelta(hours=hours - i - 1)
-        
-        # Count events in this hour (simplified)
-        events_count = 0
-        anomalies_count = 0
-        nll_values = []
-        
-        for entity_id, buffer in EVENT_BUFFER.items():
-            for event in buffer:
-                event_time = datetime.fromisoformat(event["timestamp"].replace('Z', '+00:00'))
-                if event_time.hour == time_point.hour:
-                    events_count += 1
-        
-        timeline.append({
-            "time": time_point.strftime("%H:00"),
-            "events": events_count,
-            "anomalies": anomalies_count,
-            "nll": 0.0
-        })
-    
-    return jsonify(timeline)
+    """Per-hour counts of ingested, scored and flagged events.
+
+    Buckets are complete UTC hours of server receive time (client event
+    timestamps may be historical replays, which would fall outside any
+    "last N hours" window). `bucket_start` is ISO-8601 UTC; clients localize.
+    """
+    hours = max(1, min(request.args.get('hours', 24, type=int) or 24, CONFIG["history_hours"]))
+    return jsonify(SERVING.timeline(hours, datetime.now(timezone.utc)))
 
 
 @app.route('/api/train', methods=['POST'])
@@ -475,134 +464,134 @@ def train_model():
     }), 409
 
 
+def _token_rows(token_ids, importance):
+    return [{"index": i, "token_id": int(t), "token_str": token_name(int(t)), "importance": float(v)}
+            for i, (t, v) in enumerate(zip(token_ids, importance))]
+
+
 @app.route('/api/explain', methods=['POST'])
 def explain_anomaly():
-    """Explain why a sequence is considered anomalous"""
-    try:
-        data = request.json
-        entity_id = data.get("entity_id")
-        
-        if not entity_id:
-            return jsonify({"error": "entity_id is required"}), 400
+    """Explain one alert (by alert_id) or the model's next-event prediction for
+    an entity (by entity_id). The two are different questions and are labelled.
 
-        if MODEL is None or MODEL_META is None:
-            return jsonify({"error": "Model not loaded"}), 503
+    alert_id: the alert's own feature contributions — the combo score is the
+    mean of these |robust z| values, so they decompose that exact score — plus
+    token saliency for its nll feature: |d nll(observed event) / d embedding|
+    over the exact context the alert was scored with.
 
-        buffer = get_entity_buffer(entity_id)
-        seq_len = MODEL_META.get("seq_len", 64)
-        
-        if len(buffer) < seq_len:
-            return jsonify({"error": "Insufficient data for explanation"}), 400
-            
-        # Get last sequence
-        recent = buffer[-seq_len:]
-        X = np.array([e["token_id"] for e in recent], dtype=np.int32).reshape(1, -1)
-        
-        # Get attention weights or important events
-        importance = get_important_events(MODEL, X, seq_idx=0)
-        
-        # Prepare tokens for frontend
-        tokens = []
-        for i, (e, imp) in enumerate(zip(recent, importance)):
-            tokens.append({
-                "index": i,
-                "token_id": int(e["token_id"]),
-                "token_str": VOCAB[e["token_id"] - 2] if 2 <= e["token_id"] < len(VOCAB) + 2 else "UNK",
-                "importance": float(imp),
-                "timestamp": e["timestamp"]
-            })
-            
+    entity_id: saliency of the most probable next event for the entity's
+    current context. This explains a prediction, not a detector score.
+    """
+    data = _json_body()
+    if data is None or ("alert_id" not in data and not data.get("entity_id")):
+        return jsonify({"error": "alert_id or entity_id is required"}), 400
+    if MODEL is None or MODEL_META is None:
+        return jsonify({"error": "Model not loaded"}), 503
+
+    if "alert_id" in data:
+        alert_id = data["alert_id"]
+        if isinstance(alert_id, bool) or not isinstance(alert_id, int):
+            return jsonify({"error": "alert_id must be an integer"}), 400
+        alert = SERVING.alert(alert_id)
+        if alert is None:
+            return jsonify({"error": f"alert {alert_id} not found (it may have aged out)"}), 404
+        contributions = sorted(
+            ({"feature": name, **values} for name, values in (alert["feature_contributions"] or {}).items()),
+            key=lambda row: row["abs_robust_z"], reverse=True)
+        context = alert["context_token_ids"]
+        saliency = get_important_events(MODEL, np.asarray([context], dtype=np.int32),
+                                        target_id=alert["target_token_id"])
         return jsonify({
-            "entity_id": entity_id,
-            "tokens": tokens,
-            "timestamp": datetime.now().isoformat()
+            "kind": "alert",
+            "alert_id": alert_id,
+            "entity_id": alert["entity_id"],
+            "score": alert["score"],
+            "threshold": alert["threshold"],
+            "score_variant": alert["score_variant"],
+            "score_definition": ("mean of |robust z| over the features below"
+                                 if alert["score_variant"] != "entity_nll_z"
+                                 else "z-score of the observed event's nll against the entity baseline"),
+            "feature_contributions": contributions,
+            "observed_event": {"token_id": alert["target_token_id"],
+                               "token_str": token_name(alert["target_token_id"]), **alert["event"]},
+            "token_saliency": {
+                "explains": "the nll feature: how much each context event moved the model's "
+                            "surprise at the observed event",
+                "method": "L1 norm of d nll(observed) / d token embedding",
+                "tokens": _token_rows(context, saliency),
+            },
+            "timestamp": datetime.now(timezone.utc).isoformat(),
         })
-        
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+
+    entity_id = str(data["entity_id"])
+    context = DETECTOR_RUNTIME.context_token_ids(entity_id) if DETECTOR_RUNTIME else None
+    if context is None:
+        return jsonify({"error": "Insufficient data for explanation"}), 409
+    saliency = get_important_events(MODEL, np.asarray([context], dtype=np.int32))
+    return jsonify({
+        "kind": "next_event_prediction",
+        "entity_id": entity_id,
+        "explains": "the model's most probable next event for this entity's current context "
+                    "(not a detector score)",
+        "method": "L1 norm of d p(top predicted event) / d token embedding",
+        "tokens": _token_rows(context, saliency),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    })
 
 
 @app.route('/api/train/status', methods=['GET'])
 def train_status():
-    """Get current training status"""
-    return jsonify({
-        "is_training": TRAINING_STATE["is_training"],
-        "progress": TRAINING_STATE["progress"],
-        "accuracy": TRAINING_STATE["accuracy"],
-        "top5_accuracy": TRAINING_STATE["top5_accuracy"],
-        "last_trained": TRAINING_STATE["last_trained"],
-        "error": TRAINING_STATE["error"],
-    })
+    """Kept for old clients: this server never trains."""
+    return jsonify({"is_training": False, "progress": "", "accuracy": None,
+                    "top5_accuracy": None, "last_trained": None,
+                    "error": "Training runs offline via new.py."})
 
 
 @app.route('/api/model/info', methods=['GET'])
 def get_model_info():
-    """Get model information"""
     if MODEL_META is None:
         return jsonify({"error": "Model not loaded"}), 404
-    
     return jsonify({
         "model_loaded": MODEL is not None,
-        "vocab_size": MODEL_META.get("vocab_size"),
+        "model_version": MODEL_META.get("model_version"),
+        "vocab_size": len(MODEL_META["vocabulary"]) + 2,
         "seq_len": MODEL_META.get("seq_len"),
-        "split_mode": MODEL_META.get("split_mode"),
-        "train_csv": MODEL_META.get("train_csv"),
-        "metrics": {
-            "train_frac": MODEL_META.get("train_frac"),
-            "val_frac": MODEL_META.get("val_frac"),
-        }
+        "event_schema": bundle_event_schema(MODEL_META),
+        "score_definition": MODEL_META.get("score_definition"),
+        "threshold": MODEL_META.get("threshold"),
+        "dataset": MODEL_META.get("dataset"),
     })
 
 
 @app.route('/api/entity/<entity_id>', methods=['GET'])
 def get_entity_info(entity_id: str):
-    """Get information about specific entity"""
-    buffer = get_entity_buffer(entity_id)
-    
-    if not buffer:
+    summary = DETECTOR_RUNTIME.entity_summary(entity_id) if DETECTOR_RUNTIME else None
+    if summary is None:
         return jsonify({"error": "Entity not found"}), 404
-    
-    # Get entity stats
-    entity_stat = None
-    if ENTITY_STATS is not None:
-        entity_stat_df = ENTITY_STATS[ENTITY_STATS["entity_id"] == entity_id]
-        if len(entity_stat_df) > 0:
-            entity_stat = {
-                "mean_nll": float(entity_stat_df["mean_nll"].iloc[0]),
-                "std_nll": float(entity_stat_df["std_nll"].iloc[0])
-            }
-    
+    stats = None
+    if entity_id in DETECTOR_RUNTIME.entity_nll:
+        mean, std = DETECTOR_RUNTIME.entity_nll[entity_id]
+        stats = {"mean_nll": mean, "std_nll": std}
     return jsonify({
         "entity_id": entity_id,
-        "total_events": len(buffer),
-        "first_seen": buffer[0]["timestamp"] if buffer else None,
-        "last_seen": buffer[-1]["timestamp"] if buffer else None,
-        "statistics": entity_stat
+        "total_events": summary["events_seen"],
+        "context_events": summary["context_events"],
+        "first_seen": _iso(summary["first_seen"]),
+        "last_seen": _iso(summary["last_seen"]),
+        "statistics": stats,
     })
-
-
 
 
 # ============================================
 # SERVE DASHBOARD
 # ============================================
-
-@app.route('/assets/<path:filename>')
-def serve_static(filename):
-    """Serve static files"""
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    filepath = os.path.join(base_dir, filename)
-    if not os.path.isfile(filepath):
-        return 'File not found: ' + filepath, 404
-    with open(filepath, 'r', encoding='utf-8') as f:
-        content = f.read()
-    mime = 'application/javascript' if filename.endswith('.js') else 'text/plain'
-    return Response(content, mimetype=mime)
+# Only the dashboard document is served. There is deliberately no generic
+# static-file route: the dashboard loads its libraries from CDNs, so any such
+# route would only widen what the server can be made to read.
 
 @app.route('/')
 def serve_dashboard():
-    """Serve the React dashboard"""
-    return send_file('frontend.html')
+    return send_file(os.path.join(BASE_DIR, 'frontend.html'))
 
 
 # ============================================
@@ -613,10 +602,9 @@ def main():
     print("=" * 60)
     print("Starting Anomaly Detection API Server")
     print("=" * 60)
-    
-    # Load model
+
     load_model_and_config()
-    
+
     settings = server_settings_from_env()
     print("\n+ Server ready!")
     print(f"+ Dashboard: http://{settings['host']}:{settings['port']}")

@@ -59,13 +59,13 @@ echo -e "${GREEN}✓ Directories created${NC}"
 echo ""
 
 # Check for trained model
-echo "🔍 Checking for trained model..."
-if [ ! -f "models/log_transformer.keras" ]; then
-    echo -e "${YELLOW}⚠ No trained model found${NC}"
-    echo "   You'll need to train a model first using:"
+echo "🔍 Checking for a detector bundle..."
+if [ ! -f "models/detector_bundle/bundle.json" ]; then
+    echo -e "${YELLOW}⚠ No detector bundle found in models/detector_bundle${NC}"
+    echo "   Train and calibrate one (the dashboard cannot train):"
     echo "   python new.py --train_csv data/your_data.csv"
 else
-    echo -e "${GREEN}✓ Trained model found${NC}"
+    echo -e "${GREEN}✓ Detector bundle found${NC}"
 fi
 echo ""
 

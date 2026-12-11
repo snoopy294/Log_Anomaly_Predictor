@@ -550,8 +550,13 @@
                 ...options,
                 headers: { 'Content-Type': 'application/json', ...options.headers }
             });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || 'API Error');
+            let data = null;
+            try { data = await res.json(); } catch (_) { /* non-JSON error page */ }
+            if (!res.ok) {
+                const err = new Error((data && data.error) || `HTTP ${res.status}`);
+                err.status = res.status;
+                throw err;
+            }
             return data;
         };
 
@@ -584,7 +589,6 @@
                         { id: 'overview', name: 'Overview', icon: 'layout' },
                         { id: 'monitor', name: 'Live Monitor', icon: 'activity' },
                         { id: 'analysis', name: 'Threat Analysis', icon: 'search' },
-                        { id: 'training', name: 'Model Training', icon: 'cpu' },
                         { id: 'settings', name: 'Configuration', icon: 'settings' },
                     ].map(item => (
                         <div
@@ -607,207 +611,220 @@
             </div>
         );
 
-        const ExplainDialog = ({ entityId, onClose }) => {
+        const fmt = (v, digits = 3) => (typeof v === 'number' && isFinite(v)) ? v.toFixed(digits) : 'N/A';
+
+        const ExplainDialog = ({ target, onClose }) => {
             const [data, setData] = useState(null);
+            const [error, setError] = useState(null);
             const [loading, setLoading] = useState(true);
 
             useEffect(() => {
                 const load = async () => {
                     try {
-                        const res = await fetchAPI('/api/explain', {
-                            method: 'POST',
-                            body: JSON.stringify({ entity_id: entityId })
-                        });
-                        setData(res);
+                        const body = target.alertId != null ? { alert_id: target.alertId } : { entity_id: target.entityId };
+                        setData(await fetchAPI('/api/explain', { method: 'POST', body: JSON.stringify(body) }));
                     } catch (e) {
-                        console.error(e);
+                        setError(e.message);
                     } finally {
                         setLoading(false);
                     }
                 };
                 load();
-            }, [entityId]);
+            }, [target.alertId, target.entityId]);
+
+            const tokens = data ? (data.kind === 'alert' ? data.token_saliency.tokens : data.tokens) : [];
+            const maxImportance = Math.max(1e-12, ...tokens.map(t => t.importance));
 
             return (
                 <div className="modal-overlay" onClick={onClose}>
                     <div className="modal" onClick={e => e.stopPropagation()}>
                         <div className="close-btn" onClick={onClose}><Icon name="x" /></div>
-                        <h2>Anomaly Explanation</h2>
-                        <p className="subtitle" style={{ marginBottom: '30px' }}>Entity: {entityId}</p>
+                        <h2>{target.alertId != null ? `Alert #${target.alertId} explanation` : 'Next-event prediction explanation'}</h2>
+                        <p className="subtitle" style={{ marginBottom: '20px' }}>Entity: {data ? data.entity_id : (target.entityId || '')}</p>
 
                         {loading ? (
                             <div style={{ height: 300, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                 <div className="spinner"></div>
                             </div>
-                        ) : data ? (
+                        ) : error ? (
+                            <p>Unable to load explanation: {error}</p>
+                        ) : data.kind === 'alert' ? (
                             <div>
-                                <h3 style={{ marginBottom: '20px' }}>Sequence Influence Factor</h3>
-                                <ResponsiveContainer width="100%" height={250}>
-                                    <BarChart data={data.tokens}>
+                                <p style={{ marginBottom: 15 }}>
+                                    Score <strong>{fmt(data.score)}</strong> vs threshold <strong>{fmt(data.threshold)}</strong> — {data.score_definition}.
+                                    Observed event: <code>{data.observed_event.token_str}</code>
+                                </p>
+                                <h3 style={{ marginBottom: '10px' }}>What made this score (feature |robust z|)</h3>
+                                <ResponsiveContainer width="100%" height={Math.max(160, 34 * data.feature_contributions.length)}>
+                                    <BarChart data={data.feature_contributions} layout="vertical" margin={{ left: 40 }}>
                                         <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
-                                        <XAxis dataKey="index" stroke="var(--text-dim)" />
-                                        <YAxis stroke="var(--text-dim)" />
-                                        <Tooltip
-                                            contentStyle={{ background: 'var(--bg-deep)', border: '1px solid var(--border)', borderRadius: 12 }}
-                                            labelStyle={{ color: 'var(--primary)' }}
-                                        />
-                                        <Bar dataKey="importance">
-                                            {data.tokens.map((entry, index) => (
-                                                <Cell
-                                                    key={`cell-${index}`}
-                                                    fill={entry.importance > 0.1 ? 'var(--accent)' : 'var(--primary)'}
-                                                    fillOpacity={0.6 + (entry.importance * 3)}
-                                                />
-                                            ))}
-                                        </Bar>
+                                        <XAxis type="number" stroke="var(--text-dim)" />
+                                        <YAxis type="category" dataKey="feature" stroke="var(--text-dim)" width={110} interval={0} />
+                                        <Tooltip contentStyle={{ background: 'var(--bg-deep)', border: '1px solid var(--border)', borderRadius: 12 }}
+                                            formatter={(v, n, p) => [`|z| ${fmt(v)} (value ${fmt(p.payload.value)}, baseline ${fmt(p.payload.baseline_median)})`, p.payload.feature]} />
+                                        <Bar dataKey="abs_robust_z" fill="#ff007a" isAnimationActive={false} />
                                     </BarChart>
                                 </ResponsiveContainer>
-
-                                <div style={{ marginTop: '40px' }}>
-                                    <h3 style={{ marginBottom: '15px' }}>Token Relevancy Map</h3>
-                                    <div className="token-cloud">
-                                        {data.tokens.map(token => (
-                                            <div key={token.index} className="token-tag" style={{
-                                                borderColor: token.importance > 0.1 ? 'rgba(255,0,122,0.3)' : 'var(--border)',
-                                                transform: `scale(${1 + token.importance * 0.5})`
-                                            }}>
-                                                <span style={{ color: token.importance > 0.1 ? 'var(--accent)' : 'var(--primary)' }}>
-                                                    {token.token_str.split('|')[0]}
-                                                </span>
-                                                <div className="token-importance" style={{
-                                                    width: `${token.importance * 100}%`,
-                                                    background: token.importance > 0.1 ? 'var(--accent)' : 'var(--primary)'
-                                                }}></div>
-                                                <span style={{ fontSize: '0.6rem', color: 'var(--text-dim)' }}>{token.token_str.split('|')[1]}</span>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
+                                <h3 style={{ margin: '25px 0 5px' }}>Context influence on the nll feature</h3>
+                                <p className="subtitle" style={{ marginBottom: 10 }}>{data.token_saliency.explains} ({data.token_saliency.method})</p>
+                                <TokenCloud tokens={tokens} maxImportance={maxImportance} />
                             </div>
                         ) : (
-                            <p>Unable to load explanation data.</p>
+                            <div>
+                                <p className="subtitle" style={{ marginBottom: 10 }}>Explains {data.explains} ({data.method}).</p>
+                                <TokenCloud tokens={tokens} maxImportance={maxImportance} />
+                            </div>
                         )}
                     </div>
                 </div>
             );
         };
 
-        const TrainingTab = ({ stats, config, setConfig, onTrain, trainingState }) => (
-            <div className="panel" style={{ maxWidth: 800, margin: '0 auto' }}>
-                <div className="panel-title">
-                    <span><Icon name="cpu" style={{ verticalAlign: 'middle', marginRight: 10 }} /> Model Optimization</span>
-                    <span style={{ fontSize: '0.8rem', color: 'var(--text-dim)' }}>Last Trained: {stats.last_trained || 'Never'}</span>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', marginBottom: '30px' }}>
-                    <div className="input-group">
-                        <label>Training Epochs</label>
-                        <input type="number" value={config.epochs} onChange={e => setConfig({ ...config, epochs: e.target.value })} />
-                    </div>
-                    <div className="input-group">
-                        <label>Batch Size</label>
-                        <input type="number" value={config.batchSize} onChange={e => setConfig({ ...config, batchSize: e.target.value })} />
-                    </div>
-                    <div className="input-group">
-                        <label>Learning Rate</label>
-                        <input type="number" step="0.0001" value={config.learningRate} onChange={e => setConfig({ ...config, learningRate: e.target.value })} />
-                    </div>
-                    <div className="input-group">
-                        <label>Sequence length</label>
-                        <input type="number" value={stats.seqLen || 0} disabled />
-                    </div>
-                </div>
-
-                <button className="btn" onClick={onTrain} disabled={trainingState.is_training}>
-                    {trainingState.is_training ? <div className="spinner"></div> : <Icon name="play" />}
-                    {trainingState.is_training ? 'Training Model...' : 'Start Advanced Training'}
-                </button>
-
-                {trainingState.is_training && (
-                    <div className="progress-container">
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.9rem', marginBottom: '8px' }}>
-                            <span>Progress</span>
-                            <span style={{ fontFamily: 'var(--font-mono)' }}>{trainingState.progress}</span>
+        const TokenCloud = ({ tokens, maxImportance }) => (
+            <div className="token-cloud">
+                {tokens.map(token => {
+                    const rel = token.importance / maxImportance;
+                    const parts = token.token_str.split('|');
+                    return (
+                        <div key={token.index} className="token-tag" title={`${token.token_str}: ${token.importance.toExponential(2)}`} style={{
+                            borderColor: rel > 0.5 ? 'rgba(255,0,122,0.3)' : 'var(--border)'
+                        }}>
+                            <span style={{ color: rel > 0.5 ? 'var(--accent)' : 'var(--primary)' }}>{parts[0]}</span>
+                            <div className="token-importance" style={{ width: `${rel * 100}%`, background: rel > 0.5 ? 'var(--accent)' : 'var(--primary)' }}></div>
+                            <span style={{ fontSize: '0.6rem', color: 'var(--text-dim)' }}>{parts.slice(1).join(' ')}</span>
                         </div>
-                        <div className="progress-bar">
-                            <div className="progress-fill" style={{ width: trainingState.progress.includes('%') ? trainingState.progress.split('%')[0].split('-')[1].trim() + '%' : '10%' }}></div>
-                        </div>
-                    </div>
-                )}
-
-                <div style={{ marginTop: '30px', padding: '20px', borderRadius: '16px', background: 'rgba(0,184,255,0.05)', color: 'var(--text-dim)', fontSize: '0.85rem' }}>
-                    <p><Icon name="info" size={14} style={{ marginRight: 6 }} /> Training uses the <strong>Improved Transformer</strong> architecture with multi-head attention and residual normalization layers for superior pattern recognition.</p>
-                </div>
+                    );
+                })}
             </div>
         );
 
-        const MonitorTab = ({ onAnalyze }) => {
-            const [form, setForm] = useState({ entity_id: '', event_type: 'TCP_WELL_KNOWN', dst_id: '', bytes: 0 });
+        // Pure view-model for the Monitor result panel; every API state maps to one view.
+        const monitorView = (status) => {
+            if (!status) return { kind: 'idle' };
+            if (status.error) return { kind: status.httpStatus === 503 ? 'unavailable' : 'error', message: status.error };
+            if (status.status === 'warming_up' || status.anomaly_score == null) {
+                const need = status.required_context || 0;
+                const have = Math.min(need, (status.context_events || 0) + 1);
+                return { kind: 'warming_up', have, need, pct: need ? Math.round(100 * have / need) : 0 };
+            }
+            const s = status.anomaly_score;
+            return { kind: 'scored', score: s.score, threshold: s.threshold, nll: s.nll, nllZ: s.nll_z,
+                     isAnomaly: !!s.is_anomaly, suppressed: !!s.suppressed, topFeature: s.top_contributing_feature,
+                     alertId: status.alert_id };
+        };
+
+        const MonitorTab = ({ schema, onExplain }) => {
+            const eventTypes = (schema && schema.event_types) || [];
+            const [form, setForm] = useState({ entity_id: '', event_type: '', dst_id: '', bytes: '0' });
             const [status, setStatus] = useState(null);
+            const [formError, setFormError] = useState(null);
+            const eventType = form.event_type || eventTypes[0] || '';
 
             const handleSubmit = async () => {
+                const bytes = Number(form.bytes);
+                if (!form.entity_id.trim()) return setFormError('Entity ID is required.');
+                if (!eventType) return setFormError('No event types available: is a detector bundle loaded?');
+                if (form.bytes === '' || !isFinite(bytes) || bytes < 0) return setFormError('Bytes must be a number ≥ 0.');
+                setFormError(null);
+                const payload = { entity_id: form.entity_id, event_type: eventType, dst_id: form.dst_id, bytes };
                 try {
-                    const res = await fetchAPI('/api/events/ingest', { method: 'POST', body: JSON.stringify(form) });
-                    setStatus(res);
-                } catch (e) { console.error(e); }
+                    setStatus(await fetchAPI('/api/events/ingest', { method: 'POST', body: JSON.stringify(payload) }));
+                } catch (e) {
+                    setStatus({ error: e.message, httpStatus: e.status });
+                }
             };
+
+            const view = monitorView(status);
+            const color = view.isAnomaly ? 'var(--accent)' : 'var(--success)';
 
             return (
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px' }}>
                     <div className="panel">
                         <div className="panel-title">Manual Event Ingestion</div>
                         <div className="input-group">
-                            <label>Entity ID (Source IP)</label>
-                            <input placeholder="192.168.1.100" value={form.entity_id} onChange={e => setForm({ ...form, entity_id: e.target.value })} />
+                            <label>Entity ID (host being modelled — CICIDS: destination IP)</label>
+                            <input placeholder="192.168.10.50" value={form.entity_id} onChange={e => setForm({ ...form, entity_id: e.target.value })} />
                         </div>
                         <div className="input-group">
-                            <label>Event Type</label>
-                            <select value={form.event_type} onChange={e => setForm({ ...form, event_type: e.target.value })}>
-                                {['TCP_RECV', 'TCP_SEND', 'UDP_RECV', 'UDP_SEND', 'EXTERNAL_SCAN', 'LOGIN_ATTEMPT', 'DNS_QUERY'].map(t => (
-                                    <option key={t} value={t}>{t}</option>
-                                ))}
+                            <label>Event Type (protocol + destination-port class)</label>
+                            <select value={eventType} onChange={e => setForm({ ...form, event_type: e.target.value })}>
+                                {eventTypes.map(t => <option key={t} value={t}>{t}</option>)}
                             </select>
                         </div>
                         <div className="input-group">
-                            <label>Destination Port</label>
-                            <input value={form.dst_id} placeholder="e.g. 443" onChange={e => setForm({ ...form, dst_id: e.target.value })} />
+                            <label>Peer ID (other side of the flow — CICIDS: source IP)</label>
+                            <input value={form.dst_id} placeholder="e.g. 172.16.0.1" onChange={e => setForm({ ...form, dst_id: e.target.value })} />
                         </div>
                         <div className="input-group">
                             <label>Volume (Bytes)</label>
-                            <input type="number" value={form.bytes} onChange={e => setForm({ ...form, bytes: parseInt(e.target.value) })} />
+                            <input type="number" min="0" value={form.bytes} onChange={e => setForm({ ...form, bytes: e.target.value })} />
                         </div>
-                        <button className="btn btn-outline" onClick={handleSubmit}>Simulate Payload</button>
+                        {formError && <p style={{ color: 'var(--accent)', marginBottom: 10 }}>{formError}</p>}
+                        <button className="btn btn-outline" onClick={handleSubmit}>Submit Event</button>
+                        {schema && schema.event_schema && (
+                            <p className="subtitle" style={{ marginTop: 10, fontSize: '0.75rem' }}>Event schema {schema.event_schema.version}</p>
+                        )}
                     </div>
 
                     <div className="panel">
                         <div className="panel-title">Real-time Analysis Result</div>
-                        {status ? (
+                        {view.kind === 'idle' && (
+                            <div style={{ height: '70%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-dim)', textAlign: 'center' }}>
+                                <div><Icon name="cloud-lightning" size={48} style={{ opacity: 0.2, marginBottom: 15 }} /><br />Pending data ingestion...</div>
+                            </div>
+                        )}
+                        {view.kind === 'unavailable' && (
+                            <div style={{ padding: 30, textAlign: 'center' }}>
+                                <h3 style={{ color: 'var(--warning)' }}>Detector unavailable</h3>
+                                <p className="subtitle">{view.message} The event was not stored.</p>
+                            </div>
+                        )}
+                        {view.kind === 'error' && (
+                            <div style={{ padding: 30, textAlign: 'center' }}>
+                                <h3 style={{ color: 'var(--accent)' }}>Event rejected</h3>
+                                <p className="subtitle">{view.message} The event was not stored.</p>
+                            </div>
+                        )}
+                        {view.kind === 'warming_up' && (
+                            <div style={{ padding: 30 }}>
+                                <h3 style={{ marginBottom: 10 }}>Warming up</h3>
+                                <p className="subtitle" style={{ marginBottom: 15 }}>
+                                    The entity needs {view.need} prior events before its next event can be scored. Stored {view.have} of {view.need}.
+                                </p>
+                                <div className="progress-bar"><div className="progress-fill" style={{ width: `${view.pct}%` }}></div></div>
+                            </div>
+                        )}
+                        {view.kind === 'scored' && (
                             <div>
                                 <div style={{ textAlign: 'center', padding: '30px' }}>
-                                    <div style={{ fontSize: '3rem', fontWeight: 700, color: status.anomaly_score.is_anomaly ? 'var(--accent)' : 'var(--success)' }}>
-                                        {status.anomaly_score.nll.toFixed(2)}
+                                    <div style={{ fontSize: '3rem', fontWeight: 700, color }}>{fmt(view.score, 2)}</div>
+                                    <div style={{ color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: 2, fontSize: '0.8rem' }}>
+                                        Anomaly score (threshold {fmt(view.threshold, 2)})
                                     </div>
-                                    <div style={{ color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: 2, fontSize: '0.8rem' }}>Anomaly Index (NLL)</div>
                                 </div>
                                 <div style={{ padding: '20px', background: 'rgba(255,255,255,0.02)', borderRadius: 16 }}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
-                                        <span>Risk Level</span>
-                                        <span style={{ color: status.anomaly_score.is_anomaly ? 'var(--accent)' : 'var(--success)' }}>
-                                            {status.anomaly_score.is_anomaly ? 'CRITICAL' : 'MINIMAL'}
-                                        </span>
+                                        <span>Verdict</span>
+                                        <span style={{ color }}>{view.isAnomaly ? `ALERT #${view.alertId}` : (view.suppressed ? 'SUPPRESSED' : 'NORMAL')}</span>
+                                    </div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
+                                        <span>Top contributing feature</span>
+                                        <span style={{ fontFamily: 'var(--font-mono)' }}>{view.topFeature}</span>
+                                    </div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
+                                        <span>NLL of observed event</span>
+                                        <span style={{ fontFamily: 'var(--font-mono)' }}>{fmt(view.nll, 4)}</span>
                                     </div>
                                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                                        <span>Z-Score</span>
-                                        <span style={{ fontFamily: 'var(--font-mono)' }}>{status.anomaly_score.z_score?.toFixed(4) || 'N/A'}</span>
+                                        <span>NLL z-score</span>
+                                        <span style={{ fontFamily: 'var(--font-mono)' }}>{fmt(view.nllZ, 4)}</span>
                                     </div>
                                 </div>
-                                <button className="btn" style={{ marginTop: 20 }} onClick={() => onAnalyze(form.entity_id)}>
-                                    <Icon name="search" /> Visualize Explanation
-                                </button>
-                            </div>
-                        ) : (
-                            <div style={{ height: '70%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-dim)', textAlign: 'center' }}>
-                                <div><Icon name="cloud-lightning" size={48} style={{ opacity: 0.2, marginBottom: 15 }} /><br />Pending data ingestion...</div>
+                                {view.alertId != null && (
+                                    <button className="btn" style={{ marginTop: 20 }} onClick={() => onExplain({ alertId: view.alertId })}>
+                                        <Icon name="search" /> Explain this alert
+                                    </button>
+                                )}
                             </div>
                         )}
                     </div>
@@ -820,26 +837,26 @@
         function App() {
             useIcons();
             const [activeTab, setActiveTab] = useState('overview');
-            const [stats, setStats] = useState({ totalEvents: 0, anomaliesDetected: 0, activeEntities: 0, modelAccuracy: 0, last_trained: null, eventsTrend: 0, anomaliesTrend: 0, entitiesTrend: 0, inferenceLatencyMs: 0, anomalyRate: 0, engineName: 'N/A', seqLen: 0, alertThreshold: 3.0, maxBufferSize: 1000, modelLoaded: false });
+            const [stats, setStats] = useState({ totalEvents: 0, eventsScored: 0, anomaliesDetected: 0, activeEntities: 0, modelAccuracy: null, eventsTrend: 0, anomaliesTrend: 0, inferenceLatencyMs: 0, anomalyRate: 0, engineName: 'N/A', seqLen: 0, alertThreshold: null, scoreVariant: null, maxEntities: 0, modelLoaded: false });
             const [timeline, setTimeline] = useState([]);
             const [alerts, setAlerts] = useState([]);
-            const [trainingState, setTrainingState] = useState({ is_training: false, progress: '' });
-            const [trainConfig, setTrainConfig] = useState({ epochs: 10, batchSize: 32, learningRate: 0.0001 });
-            const [explainEntity, setExplainEntity] = useState(null);
+            const [schema, setSchema] = useState(null);
+            const [explainTarget, setExplainTarget] = useState(null);
             const [apiStatus, setApiStatus] = useState(false);
 
             const loadData = async () => {
                 try {
-                    const [s, t, a, ts] = await Promise.all([
+                    const [s, t, a, sc] = await Promise.all([
                         fetchAPI('/api/stats'),
                         fetchAPI('/api/timeline'),
                         fetchAPI('/api/alerts?limit=15'),
-                        fetchAPI('/api/train/status')
+                        fetchAPI('/api/schema')
                     ]);
                     setStats(s);
-                    setTimeline(t);
+                    // Buckets are UTC hours; label them in the viewer's local time.
+                    setTimeline(t.map(b => ({ ...b, time: new Date(b.bucket_start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })));
                     setAlerts(a);
-                    setTrainingState(ts);
+                    setSchema(sc);
                     setApiStatus(true);
                 } catch (e) {
                     console.error('Data pull failed', e);
@@ -853,12 +870,10 @@
                 return () => clearInterval(timer);
             }, []);
 
-            const handleTrain = async () => {
-                try {
-                    await fetchAPI('/api/train', { method: 'POST', body: JSON.stringify(trainConfig) });
-                    loadData();
-                } catch (e) { alert(e.message); }
-            };
+            const trendProps = (value) => ({
+                trend: value ? (value > 0 ? 'up' : 'down') : null,
+                trendValue: value ? `${value > 0 ? '+' : ''}${value}% vs previous hour` : null,
+            });
 
             return (
                 <div className="app-layout">
@@ -881,18 +896,24 @@
                             </div>
                         </header>
 
+                        {apiStatus && !stats.modelLoaded && (
+                            <div className="panel" style={{ borderColor: 'var(--warning)', marginBottom: 20 }}>
+                                No detector bundle is loaded, so events cannot be scored. Train and calibrate one with new.py, then restart the server.
+                            </div>
+                        )}
+
                         {activeTab === 'overview' && (
                             <div>
                                 <div className="stats-grid">
-                                    <StatCard label="Total Events" value={stats.totalEvents.toLocaleString()} icon="database" trend={stats.eventsTrend !== 0 ? (stats.eventsTrend > 0 ? 'up' : 'down') : null} trendValue={stats.eventsTrend !== 0 ? `${stats.eventsTrend > 0 ? '+' : ''}${stats.eventsTrend}%` : null} />
-                                    <StatCard label="Live Entities" value={stats.activeEntities.toLocaleString()} icon="users" trend={stats.entitiesTrend !== 0 ? (stats.entitiesTrend > 0 ? 'up' : 'down') : null} trendValue={stats.entitiesTrend !== 0 ? `${stats.entitiesTrend > 0 ? '+' : ''}${stats.entitiesTrend}%` : null} />
-                                    <StatCard label="Threats Prevented" value={stats.anomaliesDetected} icon="alert-triangle" trend={stats.anomaliesTrend !== 0 ? (stats.anomaliesTrend > 0 ? 'up' : 'down') : null} trendValue={stats.anomaliesTrend !== 0 ? `${stats.anomaliesTrend > 0 ? '+' : ''}${stats.anomaliesTrend}%` : null} />
-                                    <StatCard label="Detection ROC-AUC" value={stats.modelAccuracy == null ? 'N/A' : `${(stats.modelAccuracy * 100).toFixed(1)}%`} icon="target" />
+                                    <StatCard label="Events Ingested" value={stats.totalEvents.toLocaleString()} icon="database" {...trendProps(stats.eventsTrend)} />
+                                    <StatCard label="Live Entities" value={stats.activeEntities.toLocaleString()} icon="users" />
+                                    <StatCard label="Alerts Raised" value={stats.anomaliesDetected.toLocaleString()} icon="alert-triangle" {...trendProps(stats.anomaliesTrend)} />
+                                    <StatCard label="Detection ROC-AUC (offline test)" value={stats.modelAccuracy == null ? 'N/A' : `${(stats.modelAccuracy * 100).toFixed(1)}%`} icon="target" />
                                 </div>
 
                                 <div className="dashboard-grid">
                                     <div className="panel">
-                                        <div className="panel-title">Anomaly Timeline</div>
+                                        <div className="panel-title">Events per hour (local time)</div>
                                         <ResponsiveContainer width="100%" height={300}>
                                             <AreaChart data={timeline}>
                                                 <defs>
@@ -903,13 +924,13 @@
                                                 </defs>
                                                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.03)" vertical={false} />
                                                 <XAxis dataKey="time" stroke="var(--text-dim)" axisLine={false} tickLine={false} />
-                                                <YAxis stroke="var(--text-dim)" axisLine={false} tickLine={false} />
+                                                <YAxis stroke="var(--text-dim)" axisLine={false} tickLine={false} allowDecimals={false} />
                                                 <Tooltip
                                                     contentStyle={{ background: 'var(--bg-deep)', border: '1px solid var(--border)', borderRadius: 16, backdropFilter: 'blur(10px)' }}
                                                     itemStyle={{ color: 'var(--primary)' }}
                                                 />
-                                                <Area type="monotone" dataKey="events" stroke="var(--primary)" fill="url(#glow)" strokeWidth={3} />
-                                                <Area type="monotone" dataKey="anomalies" stroke="var(--accent)" fill="transparent" strokeWidth={2} strokeDasharray="5 5" />
+                                                <Area type="monotone" dataKey="events" name="ingested" stroke="var(--primary)" fill="url(#glow)" strokeWidth={3} />
+                                                <Area type="monotone" dataKey="anomalies" name="alerts" stroke="var(--accent)" fill="transparent" strokeWidth={2} strokeDasharray="5 5" />
                                             </AreaChart>
                                         </ResponsiveContainer>
                                     </div>
@@ -925,7 +946,7 @@
                                             </div>
                                             <div>
                                                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8, fontSize: '0.9rem' }}>
-                                                    <span>Anomaly Rate</span>
+                                                    <span>Alert rate ({stats.eventsScored.toLocaleString()} scored)</span>
                                                     <span>{stats.anomalyRate}%</span>
                                                 </div>
                                                 <div className="progress-bar"><div className="progress-fill" style={{ width: `${Math.min(stats.anomalyRate * 10, 100)}%`, background: 'var(--primary)' }}></div></div>
@@ -943,31 +964,34 @@
                                     <table className="alerts-table">
                                         <thead>
                                             <tr>
-                                                <th>Source Entity</th>
+                                                <th>Entity</th>
                                                 <th>Evidence</th>
-                                                <th>Score</th>
+                                                <th>Score / Threshold</th>
                                                 <th>Severity</th>
                                                 <th>Timestamp</th>
                                                 <th>Action</th>
                                             </tr>
                                         </thead>
                                         <tbody>
+                                            {alerts.length === 0 && (
+                                                <tr><td colSpan={6} style={{ color: 'var(--text-dim)' }}>No alerts yet.</td></tr>
+                                            )}
                                             {alerts.map(a => (
                                                 <tr key={a.id}>
-                                                    <td style={{ fontWeight: 600 }}>{a.entity}</td>
+                                                    <td style={{ fontWeight: 600 }}>{a.entity}<div style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>{a.eventType} ← {a.peer || 'unknown peer'}</div></td>
                                                     <td>{a.reason}</td>
-                                                    <td style={{ fontFamily: 'var(--font-mono)' }}>{a.score.toFixed(3)}</td>
+                                                    <td style={{ fontFamily: 'var(--font-mono)' }}>{fmt(a.score)} / {fmt(a.threshold)}</td>
                                                     <td>
                                                         <span className={`severity-badge sev-${a.severity}`}>
                                                             {a.severity}
                                                         </span>
                                                     </td>
-                                                    <td style={{ color: 'var(--text-dim)' }}>{new Date(a.timestamp).toLocaleTimeString()}</td>
+                                                    <td style={{ color: 'var(--text-dim)' }}>{a.timestamp ? new Date(a.timestamp).toLocaleString() : 'N/A'}</td>
                                                     <td>
                                                         <button
                                                             className="btn btn-outline"
                                                             style={{ padding: '6px 12px', fontSize: '0.75rem', width: 'auto' }}
-                                                            onClick={() => setExplainEntity(a.entity)}
+                                                            onClick={() => setExplainTarget({ alertId: a.id })}
                                                         >
                                                             Explain
                                                         </button>
@@ -980,39 +1004,33 @@
                             </div>
                         )}
 
-                        {activeTab === 'monitor' && <MonitorTab onAnalyze={setExplainEntity} />}
-
-                        {activeTab === 'training' && (
-                            <TrainingTab
-                                stats={stats}
-                                config={trainConfig}
-                                setConfig={setTrainConfig}
-                                onTrain={handleTrain}
-                                trainingState={trainingState}
-                            />
-                        )}
+                        {activeTab === 'monitor' && <MonitorTab schema={schema} onExplain={setExplainTarget} />}
 
                         {activeTab === 'settings' && (
                             <div className="panel">
-                                <div className="panel-title">System Configuration</div>
+                                <div className="panel-title">System Configuration (from the loaded bundle; read-only)</div>
                                 <div className="input-group">
-                                    <label>Alert Threshold (Z-Score)</label>
-                                    <input type="number" value={stats.alertThreshold} disabled />
+                                    <label>Alert threshold ({stats.scoreVariant || 'score'}, score ≥ threshold alerts)</label>
+                                    <input value={stats.alertThreshold == null ? 'N/A' : stats.alertThreshold} disabled />
                                 </div>
                                 <div className="input-group">
-                                    <label>Max Buffer Size</label>
-                                    <input type="number" value={stats.maxBufferSize} disabled />
+                                    <label>Context length (events before scoring starts)</label>
+                                    <input value={stats.seqLen} disabled />
                                 </div>
                                 <div className="input-group">
-                                    <label>Data Source API</label>
-                                    <input defaultValue="http://localhost:5000/api" disabled />
+                                    <label>Max tracked entities (least recently seen are evicted)</label>
+                                    <input value={stats.maxEntities} disabled />
+                                </div>
+                                <div className="input-group">
+                                    <label>Training</label>
+                                    <input value="Offline only: python new.py (see README), then restart the server" disabled />
                                 </div>
                             </div>
                         )}
                     </main>
 
-                    {explainEntity && (
-                        <ExplainDialog entityId={explainEntity} onClose={() => setExplainEntity(null)} />
+                    {explainTarget && (
+                        <ExplainDialog target={explainTarget} onClose={() => setExplainTarget(null)} />
                     )}
                 </div>
             );

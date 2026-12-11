@@ -91,12 +91,17 @@ def test_explain_clone_does_not_change_live_model_predictions(tiny_model):
 
 
 def test_explain_route_returns_non_null_attribution(monkeypatch, tiny_model):
+    from detector_bundle import DetectorRuntime
+    from tests.fakes import fake_bundle
+    tokens = [f"{t}|DST=OTHER|BYTES_Q0" for t in VOCAB]
+    runtime = DetectorRuntime(fake_bundle(vocabulary=tokens, seq_len=SEQ_LEN), tiny_model)
     monkeypatch.setattr(backend, "MODEL", tiny_model)
     monkeypatch.setattr(backend, "MODEL_META", {"seq_len": SEQ_LEN})
-    monkeypatch.setattr(backend, "VOCAB", VOCAB)
-    events = [{"token_id": 2 + (i % len(VOCAB)), "timestamp": f"2017-07-03T09:00:{i:02d}"}
-              for i in range(SEQ_LEN)]
-    monkeypatch.setitem(backend.EVENT_BUFFER, "10.0.0.1", events)
+    monkeypatch.setattr(backend, "VOCAB", tokens)
+    monkeypatch.setattr(backend, "DETECTOR_RUNTIME", runtime)
+    for i in range(SEQ_LEN):
+        runtime.score_event({"entity_id": "10.0.0.1", "event_type": VOCAB[i % len(VOCAB)],
+                             "timestamp": f"2017-07-03T09:00:{i:02d}"})
 
     response = backend.app.test_client().post("/api/explain", json={"entity_id": "10.0.0.1"})
 
@@ -106,6 +111,16 @@ def test_explain_route_returns_non_null_attribution(monkeypatch, tiny_model):
     importances = [t["importance"] for t in tokens]
     assert all(isinstance(v, float) and np.isfinite(v) for v in importances)
     assert any(v > 0 for v in importances)
+
+
+def test_nll_saliency_differs_from_prediction_saliency(tiny_model):
+    X = np.array([[2, 3, 4, 5, 2, 3, 4, 5]], dtype=np.int32)
+    predicted = model_module.get_important_events(tiny_model, X)
+    probs = np.asarray(tiny_model(X, training=False))[0]
+    unlikely = int(np.argmin(probs[2:])) + 2
+    surprise = model_module.get_important_events(tiny_model, X, target_id=unlikely)
+    assert surprise.shape == (SEQ_LEN,) and np.all(np.isfinite(surprise)) and np.any(surprise > 0)
+    assert not np.allclose(predicted, surprise)
 
 
 def test_explain_route_503_without_model(monkeypatch):

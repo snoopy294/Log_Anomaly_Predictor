@@ -4,9 +4,7 @@ import backend
 def test_missing_bundle_leaves_everything_none(monkeypatch, tmp_path):
     monkeypatch.setattr(backend, "MODEL", None)
     monkeypatch.setattr(backend, "MODEL_META", None)
-    monkeypatch.setattr(backend, "ENTITY_STATS", None)
     monkeypatch.setattr(backend, "VOCAB", None)
-    monkeypatch.setattr(backend, "TOKENIZER", None)
     monkeypatch.setattr(backend, "DETECTOR_RUNTIME", None)
     monkeypatch.setitem(backend.CONFIG, "bundle_path", str(tmp_path / "no_bundle_here"))
 
@@ -15,7 +13,6 @@ def test_missing_bundle_leaves_everything_none(monkeypatch, tmp_path):
     assert backend.MODEL is None
     assert backend.MODEL_META is None
     assert backend.DETECTOR_RUNTIME is None
-    assert backend.TOKENIZER is None
 
 
 def test_config_no_longer_has_legacy_model_paths():
@@ -57,14 +54,10 @@ def test_compute_anomaly_score_returns_none_without_detector_runtime(monkeypatch
     monkeypatch.setattr(backend, "DETECTOR_RUNTIME", None)
     monkeypatch.setattr(backend, "MODEL", object())  # legacy branch would have used this
     monkeypatch.setattr(backend, "MODEL_META", {"seq_len": 4})
-    # A full buffer so a legacy fallback would get past its length check.
-    monkeypatch.setitem(backend.EVENT_BUFFER, "some_entity", [{"token_id": 2}] * 4)
     result = backend.compute_anomaly_score("some_entity", {"event_type": "tcp:80"})
     assert result is None
 
 
 def test_tokenize_event_returns_unk_without_detector_runtime(monkeypatch):
     monkeypatch.setattr(backend, "DETECTOR_RUNTIME", None)
-    # A stale TOKENIZER that knows this exact token must not be consulted.
-    monkeypatch.setattr(backend, "TOKENIZER", {"tcp:80|DST=x|BYTES_Q0": 42, "PAD": 0, "UNK": 1})
     assert backend.tokenize_event({"event_type": "tcp:80", "dst_id": "x", "bytes_bucket": 0}) == 1

@@ -25,6 +25,18 @@ from tensorflow.keras import layers
 from tensorflow.keras.utils import register_keras_serializable
 
 # ============================================
+# LAYER USED BY THE SERVED DETECTOR (new.py's architecture)
+# ============================================
+
+@register_keras_serializable()
+class TakeLastToken(layers.Layer):
+    """Selects the last position's hidden state. Lives here, not in new.py, so
+    loading a bundle never imports the training entry point."""
+    def call(self, x):
+        return x[:, -1, :]
+
+
+# ============================================
 # IMPROVED MODEL ARCHITECTURE
 # ============================================
 
@@ -98,7 +110,7 @@ class MultiHeadSelfAttention(layers.Layer):
         config.update({
             "d_model": self.d_model,
             "num_heads": self.num_heads,
-            "dropout_rate": self.dropout_rate,
+            "dropout": self.dropout_rate,
         })
         return config
 
@@ -132,7 +144,7 @@ class FeedForward(layers.Layer):
         config.update({
             "d_model": self.d_model,
             "d_ff": self.d_ff,
-            "dropout_rate": self.dropout_rate,
+            "dropout": self.dropout_rate,
         })
         return config
 
@@ -157,12 +169,14 @@ class TransformerBlock(layers.Layer):
             return self.ffn(attn_output, training=training)
     
     def get_config(self):
-        return {
+        config = super().get_config()
+        config.update({
             "d_model": self.attention.d_model,
             "num_heads": self.attention.num_heads,
             "d_ff": self.ffn.d_ff,
             "dropout": self.attention.dropout_rate,
-        }
+        })
+        return config
 
 
 def build_improved_transformer_model(
@@ -285,11 +299,14 @@ def _explain_clone(model: keras.Model) -> keras.Model:
     return _EXPLAIN_CACHE["clone"]
 
 
-def get_important_events(model: keras.Model, X: np.ndarray, seq_idx: int = 0) -> np.ndarray:
-    """Per-position importance for the model's top next-event prediction.
+def get_important_events(model: keras.Model, X: np.ndarray, seq_idx: int = 0,
+                         target_id: int | None = None) -> np.ndarray:
+    """Per-position saliency of one model output w.r.t. the token embeddings.
 
-    Saliency = L1 norm over d_model of d(top-class probability)/d(token
-    embedding). The embedding is computed inside the tape and fed to the rest
+    target_id=None: the output is the probability of the most probable next
+    event (explains a prediction). target_id=t: the output is the detector's
+    nll feature, -log p(t), for an observed event t (explains an alert's
+    surprise term). Saliency = L1 norm over d_model of d(output)/d(embedding). The embedding is computed inside the tape and fed to the rest
     of the network, so the gradient is taken through the real forward pass.
     Works for any functional model whose token embedding layer is "tok_emb".
     Returns a float array of shape (seq_len,).
@@ -307,7 +324,10 @@ def get_important_events(model: keras.Model, X: np.ndarray, seq_idx: int = 0) ->
                 predictions = clone(X_single, training=False)
             finally:
                 injectable.override = None
-            pred_score = tf.reduce_max(predictions[0])
+            if target_id is None:
+                pred_score = tf.reduce_max(predictions[0])
+            else:
+                pred_score = -tf.math.log(tf.clip_by_value(predictions[0][int(target_id)], 1e-9, 1.0))
 
     gradients = tape.gradient(pred_score, embeddings)
     if gradients is None:

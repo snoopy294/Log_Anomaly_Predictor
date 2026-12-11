@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 import pandas as pd
 
 from new import calibrate_threshold, select_alerts, entity_nll_z_from_stats
@@ -11,9 +12,14 @@ def test_calibrate_threshold_hits_target_fpr():
     assert np.isclose((benign >= thr).mean(), 0.01, atol=0.001)
 
 
-def test_calibrate_threshold_ignores_nan_and_empty():
-    assert calibrate_threshold(np.array([np.nan, 1.0, 2.0, 3.0]), target_fpr=0.0) == 3.0
-    assert np.isnan(calibrate_threshold(np.array([]), target_fpr=0.01))
+def test_calibrate_threshold_ignores_nan_and_rejects_empty():
+    # FPR 0 means no benign score may reach the threshold, so it sits just above 3.
+    thr = calibrate_threshold(np.array([np.nan, 1.0, 2.0, 3.0]), target_fpr=0.0)
+    assert thr == np.nextafter(3.0, np.inf)
+    with pytest.raises(ValueError, match="empty"):
+        calibrate_threshold(np.array([]), target_fpr=0.01)
+    with pytest.raises(ValueError, match="empty"):
+        calibrate_threshold(np.array([np.nan]), target_fpr=0.01)
 
 
 def _scores():

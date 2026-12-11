@@ -172,6 +172,11 @@ published even when they are lower than earlier experiments.
   new deployment needs its own benign calibration window at least.
 - **Alert suppression is off.** A 300-second per-entity cooldown removes 99.97% of alerts but
   also about 97% of recall (most attacks arrive as dense bursts), so it is disabled by default.
+  That on/off decision was made on test-split labels in the released run. `new.py` now makes it
+  on the validation split only (`select_suppression_policy`), freezes it into the bundle, and
+  reports frozen-test metrics for both the raw threshold and the deployed policy under
+  `metrics_summary.json` → `suppression.frozen_test`. The released bundle ships with suppression
+  off, so its deployed policy equals the raw threshold and the published numbers describe it.
 - **Testbed data.** CICIDS2017 and UNSW-NB15 are generated lab traffic. These numbers are not a
   claim about production performance.
 
@@ -187,6 +192,20 @@ curl -L -o models/detector_bundle/model.keras \
   https://github.com/snoopy294/Log_Anomaly_Predictor/releases/latest/download/model.keras
 python backend.py   # or: make serve
 ```
+
+`requirements.txt` pins TensorFlow 2.21.0 / Keras 3.15.1, the versions the released
+`model.keras` was saved with. Keras reads archives from its own or older versions only, so the
+loader refuses an older installed Keras with a message naming both versions instead of failing
+deep inside deserialization. `tests/test_runtime_artifacts.py` loads and scores the real bundle
+whenever `model.keras` is present.
+
+**One process owns the live state.** Each entity's context, its suppression cooldown, the alert
+list, counters and timeline live in the server process; per-entity locks make
+score-then-append atomic under threads. Run one process (`python backend.py`, or
+`gunicorn -w 1 --threads 8 backend:app`). Multiple worker processes would split an entity's
+events between them and break causal scoring; to scale out, shard entities across independent
+instances. `BACKEND_MAX_ENTITIES` (default 50 000) bounds memory by evicting the least recently
+seen idle entity, which then warms up again.
 
 ## Reproduce
 
@@ -294,9 +313,10 @@ python scripts/render_results.py --summary outputs/benchmark_summary.json
 | `datasets.py` | UNSW adapter, CICIDS day contract, global label-blind splits, hashes |
 | `benchmark.py` | fixed candidate screening, multi-timescale features, seed aggregation, manifests |
 | `benchmark_metrics.py` | frozen operating point, per-family, suppression, and latency metrics |
+| `preprocessing.py` | event schema `clean-v1`, validation, tokenization shared by training and serving |
 | `detector_bundle.py` | hashed bundle serialization and shared stateful scoring runtime |
 | `new.py` | model training, calibration, evaluation, and bundle export |
-| `backend.py` | compatible Flask routes backed by the shared detector runtime |
+| `backend.py` | Flask API and dashboard backed by the shared detector runtime |
 | `scripts/select_candidate.py` | runs `benchmark.py`'s candidate screening against a real development split |
 | `scripts/ablate_nll.py` | frozen-bundle ablation: combo score with vs. without the Transformer NLL feature |
 | `scripts/threshold_drift.py` | per-day FPR of the frozen threshold vs. nightly benign and label-free recalibration |
@@ -305,7 +325,26 @@ python scripts/render_results.py --summary outputs/benchmark_summary.json
 | `scripts/render_results.py` | the only writer of the README results block |
 | `tests/` | deterministic split, adapter, metric, scoring, and parity fixtures |
 
-The API continues to support the existing routes. Anomaly responses additionally expose
-`score`, `threshold`, `top_contributing_feature`, `model_version`, `warm_up_state`, and
-`batch_one_latency_ms`. A present but corrupt or dimensionally incompatible bundle
-causes startup to fail clearly instead of silently degrading most events to `UNK`.
+### API
+
+Events follow schema `clean-v1` (`GET /api/schema` returns it with the loaded bundle's event
+types, context length and threshold): `entity_id` is the host being modelled (CICIDS:
+Destination IP), `dst_id` its peer (CICIDS: Source IP), `event_type` the protocol and
+destination-port class, `bytes` a number ≥ 0, `timestamp` ISO-8601 (UTC if no offset).
+`cicids_to_clean.py` is the canonical CICIDS converter (`new.py --train_format cicids` runs it
+in-process); `cicids_into_clean.R` is an R port producing the same events.
+
+- `POST /api/events/ingest` validates the whole event first: invalid → 400, no bundle → 503,
+  and nothing is stored in either case. Otherwise `status` is `warming_up` (with
+  `context_events` / `required_context`) or `scored` with the runtime result (`score`,
+  `threshold`, `nll`, `nll_z`, `top_contributing_feature`, `feature_contributions`, …) and an
+  `alert_id` when it alerts.
+- `GET /api/alerts` (newest first) and `GET /api/stats` are read-only; counters are cumulative.
+- `GET /api/timeline` returns complete UTC hour buckets of server receive time.
+- `POST /api/explain` with `alert_id` decomposes that alert's exact score into its feature
+  contributions and gives token saliency for its NLL term over the alert's stored context.
+  With `entity_id` it explains the model's next-event prediction instead, labelled as such.
+
+Only `/` (the dashboard) is served as a file. A present but corrupt, incompatible or
+wrong-schema bundle causes startup to fail clearly instead of silently degrading events to
+`UNK`. Training is offline only (`new.py`); `/api/train` explains that and returns 409.

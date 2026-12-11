@@ -35,9 +35,12 @@ import platform
 import sys
 from datasets import (adapt_unsw_nb15, chronological_split, cicids_day_split,
                       sha256_file, split_manifest)
-from benchmark_metrics import (diagnostic_metrics, frozen_operating_point, per_attack_metrics,
-                               suppression_masks, suppression_metrics, latency_benchmark)
+from benchmark_metrics import (calibrate_threshold, diagnostic_metrics, evaluate_policy,
+                               frozen_operating_point, per_attack_metrics, select_suppression_policy,
+                               latency_benchmark)
 from detector_bundle import save_detector_bundle
+from model import TakeLastToken  # noqa: F401  (re-exported; the layer lives in model.py)
+from preprocessing import bucket_bytes, bucket_dst  # noqa: F401  (shared with serving)
 
 # -----------------------------
 # Utilities
@@ -75,11 +78,10 @@ def parse_args():
     p.add_argument("--train_csv", type=str, required=True, help="Training dataset CSV (clean schema).")
     p.add_argument("--test_csv", type=str, default="", help="Optional external test CSV.")
 
-    # Keep these flags (base logic), but now CICIDS requires R adapter
     p.add_argument("--train_format", type=str, default="auto", choices=["auto", "clean", "cicids", "unsw"],
-                   help="How to interpret train_csv. If cicids, use --use_r_adapter.")
+                   help="How to interpret train_csv (cicids is converted in-process by cicids_to_clean.py).")
     p.add_argument("--test_format", type=str, default="auto", choices=["auto", "clean", "cicids", "unsw"],
-                   help="How to interpret test_csv. If cicids, use --use_r_adapter.")
+                   help="How to interpret test_csv (cicids is converted in-process by cicids_to_clean.py).")
 
     # sequence params
     p.add_argument("--seq_len", type=int, default=16)
@@ -143,9 +145,9 @@ def parse_args():
 
     # R adapter
     p.add_argument("--use_r_adapter", action="store_true",
-                   help="If set, run an R script to convert CICIDS->model schema before Python parsing.")
+                   help="Optional: convert CICIDS with the R port (cicids_into_clean.R) instead of cicids_to_clean.py.")
     p.add_argument("--rscript_bin", type=str, default="Rscript")
-    p.add_argument("--r_adapter_script", type=str, default="cicids_to_model_events.R")
+    p.add_argument("--r_adapter_script", type=str, default="cicids_into_clean.R")
 
     return p.parse_args()
 
@@ -343,7 +345,7 @@ def adapt_clean_csv(df: pd.DataFrame) -> pd.DataFrame:
     df["timestamp"] = _to_utc_datetime(df["timestamp"])
     df = df.dropna(subset=["timestamp", "entity_id", "event_type"]).copy()
 
-    df["bytes"] = pd.to_numeric(df["bytes"], errors="coerce").fillna(0.0)
+    df["bytes"] = pd.to_numeric(df["bytes"], errors="coerce").fillna(0.0).clip(lower=0.0)
     df["entity_id"] = df["entity_id"].astype(str)
     df["event_type"] = df["event_type"].astype(str)
     df["dst_id"] = df["dst_id"].astype(str)
@@ -373,14 +375,11 @@ def load_and_adapt_events(csv_path: str, fmt: str = "auto") -> pd.DataFrame:
     elif fmt == "unsw":
         df2 = adapt_unsw_nb15(df)
     elif fmt == "cicids":
-        # Python CICIDS adapter removed in this version; must use R converter first.
-        raise ValueError(
-            "Detected CICIDS/ISCX format but Python CICIDS adapter is disabled in this file.\n"
-            "Use: --use_r_adapter --train_format cicids (and/or --test_format cicids)\n"
-            "so the R script converts it to clean schema first."
-        )
+        # The canonical CICIDS converter (same event schema as the served bundle).
+        from cicids_to_clean import convert as convert_cicids
+        df2 = adapt_clean_csv(convert_cicids(df))
     else:
-        raise ValueError("Could not detect/parse dataset. Use --train_format clean or --use_r_adapter for cicids.")
+        raise ValueError("Could not detect/parse dataset. Use --train_format clean, cicids or unsw.")
 
     df2 = df2.sort_values(["entity_id", "timestamp"]).reset_index(drop=True)
     df2["event_row_id"] = np.arange(len(df2), dtype=np.int64)
@@ -438,10 +437,6 @@ def fit_dst_vocab(df_train: pd.DataFrame, top_n: int):
     vc = df_train["dst_id"].astype(str).fillna("").value_counts()
     return set(vc.head(top_n).index.tolist())
 
-def bucket_dst(dst: str, keep_set: set):
-    s = "" if dst is None else str(dst)
-    return f"DST={s}" if s in keep_set else "DST=OTHER"
-
 def fit_bytes_bins(df_train: pd.DataFrame, num_buckets: int):
     x = df_train["bytes"].to_numpy(np.float64)
     x = np.log1p(np.clip(x, 0.0, None))
@@ -451,12 +446,6 @@ def fit_bytes_bins(df_train: pd.DataFrame, num_buckets: int):
     if len(edges) <= 2:
         return np.array([x.min(), x.max() + 1e-6], dtype=np.float64)
     return edges.astype(np.float64)
-
-def bucket_bytes(b: float, edges: np.ndarray):
-    x = np.log1p(max(0.0, float(b)))
-    idx = int(np.searchsorted(edges, x, side="right") - 1)
-    idx = max(0, min(idx, len(edges) - 2))
-    return f"BYTES_Q{idx}"
 
 def make_token_strings(df: pd.DataFrame, dst_keep: set, bytes_edges: np.ndarray):
     dst_bucketed = df["dst_id"].apply(lambda v: bucket_dst(v, dst_keep))
@@ -624,10 +613,6 @@ def combo_score(z: pd.DataFrame) -> np.ndarray:
 # -----------------------------
 # Model
 # -----------------------------
-@register_keras_serializable()
-class TakeLastToken(layers.Layer):
-    def call(self, x):
-        return x[:, -1, :]
 
 def transformer_block(x, d_model, num_heads, d_ff, dropout):
     attn = layers.MultiHeadAttention(num_heads=num_heads, key_dim=d_model, dropout=dropout)(x, x)
@@ -778,15 +763,6 @@ def entity_nll_z_from_stats(nll: np.ndarray, entities: np.ndarray, entity_stats:
     mean = df["mean_nll"].fillna(global_mean)
     std = df["std_nll"].fillna(global_std).replace(0, 1e-6)
     return ((df["nll"] - mean) / std).to_numpy()
-
-def calibrate_threshold(benign_scores: np.ndarray, target_fpr: float) -> float:
-    """Threshold whose FPR on the given benign scores is ~target_fpr.
-    Must be fed held-out benign windows (val), never the split being reported."""
-    s = np.asarray(benign_scores, dtype=np.float64)
-    s = s[np.isfinite(s)]
-    if len(s) == 0:
-        return float("nan")
-    return float(np.quantile(s, 1.0 - float(target_fpr), method="higher"))
 
 def select_alerts(scores_all: pd.DataFrame, score_col: str, thresh: float, top_k: int,
                   max_per_entity: int, allowlist_dst: set[str] | None = None,
@@ -954,8 +930,6 @@ def main():
     train_csv_to_use = args.train_csv
     train_fmt_to_use = args.train_format
 
-    if train_fmt_to_use == "cicids" and not args.use_r_adapter:
-        raise RuntimeError("train_format=cicids requires --use_r_adapter (Python CICIDS parser is disabled).")
 
     if args.use_r_adapter and train_fmt_to_use in ("cicids", "auto"):
         tmp_out = os.path.join(args.out_dir, "train_r_adapted.csv")
@@ -974,8 +948,6 @@ def main():
         test_csv_to_use = args.test_csv
         test_fmt_to_use = args.test_format
 
-        if test_fmt_to_use == "cicids" and not args.use_r_adapter:
-            raise RuntimeError("test_format=cicids requires --use_r_adapter (Python CICIDS parser is disabled).")
 
         if args.use_r_adapter and test_fmt_to_use in ("cicids", "auto"):
             tmp_out = os.path.join(args.out_dir, "test_r_adapted.csv")
@@ -1264,12 +1236,13 @@ def main():
         "entity_nll_z": entity_nll_z_from_stats(nll_val, eva, ent_stats_df, global_mean, global_std),
     }
     val_benign = pd.Series(lva.astype(str)).isin(benign_labels).to_numpy()
-    fallback_thresh = {"combo_score": 2.0, "entity_nll_z": args.alert_z_thresh}
-    thresholds = {}
-    for col, s in val_scores.items():
-        thr = calibrate_threshold(s[val_benign], args.target_fpr)
-        thresholds[col] = thr if np.isfinite(thr) else fallback_thresh[col]
-    thresh_source = f"quantile of {int(val_benign.sum())} benign val windows @ FPR={args.target_fpr}"
+    if not val_benign.any() and args.alert_thresh is None:
+        raise RuntimeError("validation split has no benign windows to calibrate the alert threshold on; "
+                           "use a split with benign validation data or pass --alert_thresh")
+    thresholds = {col: (calibrate_threshold(s[val_benign], args.target_fpr) if val_benign.any() else float("nan"))
+                  for col, s in val_scores.items()}
+    thresh_source = (f"smallest threshold with FPR <= {args.target_fpr} on "
+                     f"{int(val_benign.sum())} benign val windows (score >= threshold)")
     if args.alert_thresh is not None:
         thresholds[args.alert_score] = float(args.alert_thresh)
         thresh_source = "--alert_thresh"
@@ -1297,15 +1270,22 @@ def main():
               "by_label": detection_metrics_by_label(ev, score_col=col, threshold=thresholds[col])}
         for col in ("combo_score", "entity_nll_z")
     }
-    raw_mask, suppressed_mask = suppression_masks(
-        ev.reset_index(drop=True), args.alert_score, thresholds[args.alert_score],
-        allowlist_dst, args.allowlist_margin)
-    metrics_summary["suppression"] = suppression_metrics(
-        ev["Label"].reset_index(drop=True), raw_mask, suppressed_mask)
-    metrics_summary["suppression"].update({"dedup_seconds": 300, "evaluated_before_export_cap": True})
-    suppression_enabled = metrics_summary["suppression"]["enabled_by_default"]
-    effective_allowlist = allowlist_dst if suppression_enabled else set()
-    effective_dedup_seconds = 300 if suppression_enabled else 0
+    # 11d) Suppression policy: chosen on validation only, frozen, then
+    # evaluated once on test. Test labels never influence the shipped policy.
+    val_frame = pd.DataFrame({
+        "entity_id": eva.astype(str), "timestamp": pd.to_datetime(tva, utc=True),
+        "Label": lva.astype(str), args.alert_score: val_scores[args.alert_score],
+        "dst_parsed": [parse_dst_from_token(vocab[i - 2]) if 2 <= i < len(vocab) + 2 else "" for i in yva],
+    })
+    policy = select_suppression_policy(val_frame, args.alert_score, thresholds[args.alert_score],
+                                       allowlist_dst, args.allowlist_margin, dedup_seconds=300)
+    metrics_summary["suppression"] = {
+        "policy": policy,
+        "frozen_test": evaluate_policy(ev, args.alert_score, thresholds[args.alert_score], policy),
+        "evaluated_before_export_cap": True,
+    }
+    effective_allowlist = set(policy["allowlist"])
+    effective_dedup_seconds = policy["dedup_seconds"]
     alerts = select_alerts(scores_all, args.alert_score, thresholds[args.alert_score],
                            args.top_k_alerts, args.max_alerts_per_entity,
                            effective_allowlist, args.allowlist_margin,
