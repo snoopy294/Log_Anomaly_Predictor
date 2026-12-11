@@ -25,6 +25,27 @@ def normalize_label(value: object, numeric_label: object | None = None) -> str:
     return text or ("ATTACK" if pd.notna(numeric) and int(numeric) else "BENIGN")
 
 
+def normalize_labels(values, numeric_labels) -> list[str]:
+    """Vectorized ``[normalize_label(v, n) for v, n in zip(values, numeric_labels)]``.
+
+    Converts the numeric column once instead of building a one-element Series
+    per row. ``int(x) == 0`` is ``trunc(x) == 0`` for finite x; an infinite
+    numeric label raises OverflowError exactly as ``int(inf)`` does. The
+    scalar function's final ``"ATTACK"`` branch needs empty text, which the
+    benign check already maps to BENIGN, so it never applies.
+    """
+    numeric = pd.to_numeric(pd.Series(list(numeric_labels), dtype=object), errors="coerce")
+    number = numeric.to_numpy(dtype=float, na_value=np.nan)
+    if np.isinf(number).any():
+        raise OverflowError("cannot convert float infinity to integer")
+    text = np.asarray(["" if v is None else str(v).strip() for v in values], dtype=object)
+    if len(text) != len(number):
+        raise ValueError("values and numeric_labels must have the same length")
+    benign = pd.Series(text, dtype=object).str.lower().isin(BENIGN_LABELS).to_numpy()
+    benign = benign | (~np.isnan(number) & (np.trunc(number) == 0))
+    return np.where(benign, "BENIGN", text).tolist()
+
+
 def adapt_unsw_nb15(df: pd.DataFrame, *, drop_malformed: bool = True,
                     event_type_scheme: str = "proto_port") -> pd.DataFrame:
     """Adapt the time-bearing UNSW-NB15 release to the detector event schema.
@@ -69,7 +90,7 @@ def adapt_unsw_nb15(df: pd.DataFrame, *, drop_malformed: bool = True,
         "dst_id": source["srcip"].astype("string").str.strip(),
         "event_type": event_type,
         "bytes": sbytes + dbytes,
-        "Label": [normalize_label(a, n) for a, n in zip(attack, numeric)],
+        "Label": normalize_labels(attack, numeric),
     })
     # The full release spells one family two ways; count it once in macro recall.
     out["Label"] = out["Label"].replace({"Backdoors": "Backdoor"})

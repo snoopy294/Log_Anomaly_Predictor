@@ -325,7 +325,51 @@ class DetectorRuntime:
                          for k, v in self.feature_contributions(entity, features, names).items()}
         return float(np.mean(list(contributions.values()))), max(contributions, key=contributions.get)
 
-    def compute_nll_batch(self, events: pd.DataFrame, batch_size: int = 512) -> dict[Any, float]:
+    def _offline_layout(self, events: pd.DataFrame) -> dict:
+        """Entity-ordered view of a frame for offline batch work.
+
+        Events are grouped by the runtime's own entity key (``str(entity_id)``)
+        and kept in stable timestamp order, which is exactly the context
+        ``score_event`` sees when the frame is replayed in timestamp order.
+        Token ids are computed once, vectorized, with the same rules as
+        ``token_id``: missing event_type -> "UNK", missing/None dst -> "",
+        missing bytes -> 0, and ``max(0, bytes)`` (so NaN bytes land in bin 0).
+        """
+        seq_len = self.seq_len
+        n = len(events)
+
+        def column(name, default):
+            return events[name].tolist() if name in events.columns else [default] * n
+
+        key = np.asarray([str(v) for v in column("entity_id", None)], dtype=object)
+        # Sort a positional frame so duplicate index labels cannot confuse rows.
+        positions = pd.DataFrame({"key": key, "timestamp": events["timestamp"].reset_index(drop=True)}) \
+            .sort_values(["key", "timestamp"], kind="stable").index.to_numpy()
+        event_type = np.asarray([str(v) for v in column("event_type", "UNK")], dtype=object)[positions]
+        raw_dst = column("dst_id", "")
+        dst_bucket = np.asarray(["" if v is None else str(v) for v in raw_dst], dtype=object)[positions]
+        dst_text = np.asarray([str(v) for v in raw_dst], dtype=object)[positions]
+        byte_raw = np.asarray([float(v) for v in column("bytes", 0)], dtype=float)[positions]
+        x = np.log1p(np.where(byte_raw > 0.0, byte_raw, 0.0))
+        # bucket_bytes: max(0, min(idx, len(edges) - 2)).
+        bins = np.maximum(np.minimum(np.searchsorted(self.edges, x, side="right") - 1,
+                                     len(self.edges) - 2), 0)
+        names = np.asarray([f"BYTES_Q{i}" for i in range(int(bins.max(initial=0)) + 1)], dtype=object)
+        dst_token = np.where(pd.Series(dst_bucket, dtype=object).isin(self.destinations).to_numpy(),
+                             "DST=" + dst_bucket.astype(str), "DST=OTHER").astype(object)
+        token_text = event_type + "|" + dst_token + "|" + names[bins]
+        tokens = pd.Series(token_text, dtype=object).map(self.token_map).fillna(1).to_numpy(np.int32)
+
+        keys = key[positions]
+        pos = np.arange(n)
+        new_entity = np.r_[True, keys[1:] != keys[:-1]] if n else np.zeros(0, bool)
+        starts = np.maximum.accumulate(np.where(new_entity, pos, 0)) if n else pos
+        targets = pos[pos - starts >= seq_len]
+        return {"positions": positions, "labels": events.index.to_numpy()[positions],
+                "tokens": tokens, "targets": targets, "dst_text": dst_text, "byte_raw": byte_raw}
+
+    def compute_nll_batch(self, events: pd.DataFrame, batch_size: int = 512,
+                          layout: dict | None = None) -> dict[Any, float]:
         """Precompute nll for every event with a full causal context, via batched model calls.
 
         The model call is a pure function of its input window (no state carried
@@ -334,34 +378,60 @@ class DetectorRuntime:
         calls. Returns a dict from `events.index` label to nll, present only for
         events that have a full seq_len context (matching score_event's guard).
         """
-        seq_len = int(self.bundle["seq_len"])
-        ordered = events.sort_values(["entity_id", "timestamp"], kind="stable")
-        context_batches, target_batches, index_batches = [], [], []
-        for _, group in ordered.groupby("entity_id", sort=False):
-            n = len(group)
-            if n <= seq_len:
-                continue
-            tokens = np.asarray([self.token_id(e) for e in group.to_dict("records")], dtype=np.int32)
-            context_batches.append(np.lib.stride_tricks.sliding_window_view(tokens[:-1], seq_len))
-            target_batches.append(tokens[seq_len:])
-            index_batches.append(group.index.to_numpy()[seq_len:])
-        if not context_batches:
+        layout = layout if layout is not None else self._offline_layout(events)
+        seq_len, tokens, targets = self.seq_len, layout["tokens"], layout["targets"]
+        if len(targets) == 0:
             return {}
-        contexts = np.concatenate(context_batches, axis=0)
-        targets = np.concatenate(target_batches, axis=0)
-        indices = np.concatenate(index_batches, axis=0)
+        windows = np.lib.stride_tricks.sliding_window_view(tokens, seq_len)
         nlls = np.empty(len(targets), dtype=float)
-        for start in range(0, len(contexts), batch_size):
-            probs = np.asarray(self.model(contexts[start:start + batch_size], training=False))
-            batch_targets = targets[start:start + batch_size]
+        for start in range(0, len(targets), batch_size):
+            rows_at = targets[start:start + batch_size]
+            probs = np.asarray(self.model(windows[rows_at - seq_len], training=False))
+            batch_targets = tokens[rows_at]
             in_range = batch_targets < probs.shape[1]
             rows = np.arange(len(batch_targets))
             picked = np.where(in_range, probs[rows, np.clip(batch_targets, 0, probs.shape[1] - 1)], 1e-9)
             nlls[start:start + len(batch_targets)] = -np.log(np.clip(picked, 1e-9, 1))
-        return {index: float(nll) for index, nll in zip(indices, nlls)}
+        return {index: float(nll) for index, nll in zip(layout["labels"][targets], nlls)}
+
+    WINDOW_FEATURES = ("tok_uniq", "tok_top_share", "dst_uniq", "dst_top_share",
+                       "bytes_mean", "bytes_std", "repeat_last")
+
+    def compute_window_features_batch(self, events: pd.DataFrame, layout: dict | None = None,
+                                      chunk_size: int = 50_000) -> tuple[np.ndarray, np.ndarray]:
+        """`_window_features` (minus nll) for every event with a full context, vectorized.
+
+        Returns (index labels, values) with one row per such event and columns in
+        WINDOW_FEATURES order. Values equal what score_event computes from its
+        buffer; work is chunked so the window x window comparison stays bounded.
+        """
+        layout = layout if layout is not None else self._offline_layout(events)
+        targets, seq_len = layout["targets"], self.seq_len
+        width = seq_len + 1
+        out = np.empty((len(targets), len(self.WINDOW_FEATURES)), dtype=float)
+        if len(targets) == 0:
+            return layout["labels"][targets], out
+        peers = pd.factorize(pd.Series(layout["dst_text"], dtype=object))[0]
+        byte_values = np.log1p(np.clip(layout["byte_raw"], 0, None))
+        views = [np.lib.stride_tricks.sliding_window_view(a, width)
+                 for a in (layout["tokens"], peers, byte_values)]
+
+        def counts(windows):
+            same = (windows[:, :, None] == windows[:, None, :]).sum(axis=2)
+            # Each distinct value contributes 1 = sum over its c copies of 1/c.
+            return np.rint((1.0 / same).sum(axis=1)), same.max(axis=1) / width
+
+        for begin in range(0, len(targets), chunk_size):
+            at = targets[begin:begin + chunk_size] - seq_len
+            tw, dw, bw = (np.ascontiguousarray(v[at]) for v in views)
+            tu, tt = counts(tw)
+            du, dt = counts(dw)
+            out[begin:begin + len(at)] = np.column_stack(
+                [tu, tt, du, dt, bw.mean(axis=1), bw.std(axis=1), tw[:, -1] == tw[:, -2]])
+        return layout["labels"][targets], out
 
     def score_event(self, event: dict, *, update: bool = True, precomputed_nll: float | None = None,
-                    details: bool = False,
+                    precomputed_features: dict[str, float] | None = None, details: bool = False,
                     on_result: Callable[[dict, dict | None, int], None] | None = None) -> dict | None:
         """Score `event` against the entity's prior context, then append it.
 
@@ -382,7 +452,8 @@ class DetectorRuntime:
                 context = state.buffer[-seq_len:]
                 result = None
                 if len(context) == seq_len:
-                    result = self._score(entity, context, event, state, precomputed_nll, details)
+                    result = self._score(entity, context, event, state, precomputed_nll, details,
+                                         precomputed_features)
                 if update:
                     state.buffer.append(event)
                     del state.buffer[:-seq_len]
@@ -397,9 +468,12 @@ class DetectorRuntime:
             self._checkin(state)
 
     def _score(self, entity: str, context: list[dict], event: dict, state: _EntityState,
-               precomputed_nll: float | None, details: bool) -> dict:
-        target_id = self.token_id(event)
-        context_ids = [self.token_id(e) for e in context]
+               precomputed_nll: float | None, details: bool,
+               precomputed_features: dict[str, float] | None = None) -> dict:
+        # Token ids are only needed for inference and the details payload.
+        need_ids = details or precomputed_nll is None
+        target_id = self.token_id(event) if need_ids else None
+        context_ids = [self.token_id(e) for e in context] if need_ids else None
         if precomputed_nll is not None:
             nll = precomputed_nll
         else:
@@ -411,7 +485,10 @@ class DetectorRuntime:
             nll = float(-np.log(np.clip(probs[target_id] if target_id < len(probs) else 1e-9, 1e-9, 1)))
         mean, std = self.entity_nll.get(entity, (self.bundle["global_nll"]["mean"], self.bundle["global_nll"]["std"]))
         nll_z = float((nll - mean) / max(std, 1e-6))
-        features = self._window_features(context, event, nll)
+        if precomputed_features is not None:
+            features = {**precomputed_features, "nll": float(nll)}
+        else:
+            features = self._window_features(context, event, nll)
         variant = self.bundle["score_definition"].get("variant", "combo_score")
         if variant != "entity_nll_z":
             contributions = self.feature_contributions(entity, features)
@@ -441,7 +518,11 @@ class DetectorRuntime:
             result.update({"score_variant": variant, "feature_contributions": contributions,
                            "context_token_ids": context_ids, "target_token_id": target_id})
         for name, kept in self.ablations.items():
-            result[f"score_{name}"] = self._score_features(entity, features, kept)[0]
+            if variant != "entity_nll_z":
+                # Same per-feature values as feature_contributions(kept), already computed.
+                result[f"score_{name}"] = float(np.mean([contributions[k]["abs_robust_z"] for k in kept]))
+            else:
+                result[f"score_{name}"] = self._score_features(entity, features, kept)[0]
         return result
 
 
@@ -468,11 +549,20 @@ def score_events_batched(events: pd.DataFrame, runtime: DetectorRuntime, batch_s
     input window; only the model-call step is batched instead of one-at-a-time.
     Not for live/streaming serving -- it requires the full frame up front.
     """
-    nll_by_index = runtime.compute_nll_batch(events, batch_size=batch_size)
+    # Positional index: precomputed values are keyed by row, and caller labels
+    # need not be unique.
+    events = events.reset_index(drop=True)
+    layout = runtime._offline_layout(events)
+    nll_by_index = runtime.compute_nll_batch(events, batch_size=batch_size, layout=layout)
+    feature_rows, feature_values = runtime.compute_window_features_batch(events, layout=layout)
+    names = runtime.WINDOW_FEATURES
+    features_by_index = {index: dict(zip(names, values))
+                         for index, values in zip(feature_rows.tolist(), feature_values.tolist())}
     rows = []
     ordered = events.sort_values("timestamp", kind="stable")
     for index, event in zip(ordered.index, ordered.to_dict("records")):
-        result = runtime.score_event(event, precomputed_nll=nll_by_index.get(index))
+        result = runtime.score_event(event, precomputed_nll=nll_by_index.get(index),
+                                     precomputed_features=features_by_index.get(index))
         if result is not None:
             result["Label"] = str(event.get("Label", ""))
             result["dst_id"] = str(event.get("dst_id", ""))

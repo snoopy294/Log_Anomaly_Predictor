@@ -475,29 +475,25 @@ def build_vocab_from_buckets(dst_keep: set, bytes_edges: np.ndarray, event_types
 # Sequence building
 # -----------------------------
 def make_sequences_from_events(df: pd.DataFrame, tok_map: dict, seq_len: int, step: int):
-    df = df.sort_values(["entity_id", "timestamp"]).copy()
-    df["tok_id"] = df["token_str"].map(tok_map).fillna(1).astype(np.int32)
+    """Every seq_len-token context per entity (stride `step`) and its next event.
 
-    X_list, y_list, t_list, e_list, label_list, rid_list = [], [], [], [], [], []
-
-    for ent, g in df.groupby("entity_id", sort=False):
-        ev = g["tok_id"].to_numpy(np.int32)
-        ts = g["timestamp"].astype("int64").to_numpy(np.int64)
-        lbl = g["Label"].astype(str).to_numpy(object)
-        rid = g["event_row_id"].to_numpy(np.int64)
-
-        if len(ev) < seq_len + 1:
-            continue
-
-        for i in range(0, len(ev) - (seq_len + 1) + 1, step):
-            X_list.append(ev[i:i + seq_len])
-            y_list.append(ev[i + seq_len])
-            t_list.append(ts[i + seq_len])
-            e_list.append(ent)
-            label_list.append(lbl[i + seq_len] if len(lbl) > 0 else "")
-            rid_list.append(rid[i + seq_len])
-
-    if not X_list:
+    Works on the entity-sorted frame as one array: a row is a target when it
+    sits at least seq_len rows after its entity's first row, at an offset that
+    is a multiple of `step`. Same output as building one group at a time.
+    """
+    df = df.sort_values(["entity_id", "timestamp"])
+    # groupby() drops missing entities; drop them the same way.
+    present = df["entity_id"].notna()
+    if not present.all():
+        df = df.loc[present]
+    tok = df["token_str"].map(tok_map).fillna(1).to_numpy(np.int32)
+    ent = df["entity_id"].to_numpy(object)
+    pos = np.arange(len(ent))
+    new_entity = np.r_[True, ent[1:] != ent[:-1]] if len(ent) else np.zeros(0, bool)
+    starts = np.maximum.accumulate(np.where(new_entity, pos, 0)) if len(ent) else pos
+    offsets = pos - starts - seq_len
+    ends = pos[(offsets >= 0) & (offsets % step == 0)]
+    if len(ends) == 0:
         return (
             np.zeros((0, seq_len), np.int32),
             np.zeros((0,), np.int32),
@@ -506,13 +502,13 @@ def make_sequences_from_events(df: pd.DataFrame, tok_map: dict, seq_len: int, st
             np.zeros((0,), object),
             np.zeros((0,), np.int64),
         )
-
-    X = np.stack(X_list, axis=0)
-    y = np.array(y_list, dtype=np.int32)
-    t = np.array(t_list, dtype=np.int64)
-    e = np.array(e_list, dtype=object)
-    lab = np.array(label_list, dtype=object)
-    rid_end = np.array(rid_list, dtype=np.int64)
+    windows = np.lib.stride_tricks.sliding_window_view(tok, seq_len)
+    X = windows[ends - seq_len]
+    y = tok[ends]
+    t = df["timestamp"].astype("int64").to_numpy(np.int64)[ends]
+    e = ent[ends]
+    lab = df["Label"].astype(str).to_numpy(object)[ends]
+    rid_end = df["event_row_id"].to_numpy(np.int64)[ends]
     return X, y, t, e, lab, rid_end
 
 # -----------------------------

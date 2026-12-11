@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import IsolationForest
 
-from benchmark_metrics import frozen_operating_point, is_benign, per_attack_metrics
+from benchmark_metrics import attack_family_recalls, frozen_operating_point, is_benign
 from datasets import sha256_file, split_manifest
 from benchmark_metrics import calibrate_threshold
 
@@ -158,8 +158,8 @@ def screen_candidates(validation: pd.DataFrame, score_columns: list[str], target
         scores = validation[name].to_numpy(float)
         threshold = calibrate_threshold(scores[benign], target_fpr)
         overall = frozen_operating_point(validation["Label"], scores, threshold)
-        attacks = per_attack_metrics(validation["Label"], scores, threshold)
-        macro = float(np.mean([v["recall"] for v in attacks.values()])) if attacks else 0.0
+        attacks = attack_family_recalls(validation["Label"], scores, threshold)
+        macro = float(np.mean(list(attacks.values()))) if attacks else 0.0
         rows.append({"variant": name, "threshold": threshold, "macro_attack_family_recall": macro,
                      "precision": overall["precision"], "fpr": overall["observed_test_fpr"],
                      "p95_latency_ms": (float(latency_p95_ms[name])

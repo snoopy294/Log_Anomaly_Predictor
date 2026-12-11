@@ -21,7 +21,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmark import write_run_manifest
-from benchmark_metrics import frozen_operating_point, is_benign, per_attack_metrics
+from benchmark_metrics import attack_family_recalls, frozen_operating_point, is_benign
 from datasets import cicids_day_split
 from detector_bundle import DetectorRuntime, load_detector_bundle, score_events_batched
 from new import calibrate_threshold, load_and_adapt_events
@@ -61,14 +61,14 @@ def evaluate_days(scored: pd.DataFrame, *, development_day: str, target_fpr: flo
         for prev_day, today in zip(days, days[1:]):
             prev, cur = scored.loc[day == prev_day], scored.loc[day == today]
             for policy, threshold in _thresholds(prev, dev, column, target_fpr).items():
-                families = per_attack_metrics(cur["Label"], cur[column], threshold)
+                families = attack_family_recalls(cur["Label"], cur[column], threshold)
                 point = frozen_operating_point(cur["Label"], cur[column], threshold, {
                     "policy": policy,
                     "calibration_day": development_day if policy == "frozen" else prev_day,
                     "labels_used_for_threshold": policy != "prev_day_unlabeled",
                 })
                 point["macro_attack_family_recall"] = (
-                    float(np.mean([f["recall"] for f in families.values()])) if families else None)
+                    float(np.mean(list(families.values()))) if families else None)
                 point["attack_families"] = sorted(families)
                 per_policy[policy]["days"][today] = point
         for policy, entry in per_policy.items():

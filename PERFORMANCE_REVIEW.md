@@ -4,6 +4,20 @@ Performance review of commit `c4c0ea14`, performed December 11, 2026.
 
 The deliverable is a review, executable optimization experiments, and raw timing evidence. The prototypes are deliberately outside production paths. They are not drop-in replacements: production integration still needs empty-input handling, chunking, state/suppression preservation, and broader boundary tests.
 
+**Implementation status (follow-up commit)**
+
+The five stages that exceeded 20× are now in production code. Each new path is pinned to the code it replaced by `tests/test_performance_parity.py`, which keeps the old implementations as oracles. All 169 tests pass. Speedups below are production HEAD (`c4c0ea14`) versus the new code, median of five runs on the machine described further down. Repeated runs varied by roughly ±20%.
+
+| Stage | Change | Measured | Parity |
+|---|---|---:|---|
+| Label normalization | `datasets.normalize_labels`, used by `adapt_unsw_nb15` | 203× (whole adapter: 17×) | Identical labels; infinite numeric label still raises |
+| Cooldown suppression | `suppression_masks` reads columns into arrays once | 168× | Identical masks, including NaT, allowlist and all timestamp units |
+| Recall-only evaluation | `attack_family_recalls`, used by candidate selection and threshold drift | 150× | Bit-identical recalls; NaN scores still raise |
+| Window features | `DetectorRuntime.compute_window_features_batch`, chunked, fed to `score_event` by `score_events_batched` | 47× (feature stage) | Bit-identical features and tokens |
+| Sequence construction | `make_sequences_from_events` over contiguous entity runs | 22.6× at step 1, 18–19× at step 3 | Identical arrays and dtypes |
+
+Whole offline scoring (`score_events_batched`, real model, 5,000 CICIDS rows) is about **1.6×** faster with output identical to the previous code. The per-event replay loop still dominates, as the free-NLL bound below predicts. Two behavior fixes came with the change: batched scoring now matches live scoring when index labels repeat (it silently mismatched NLLs before), and it groups entities by `str(entity_id)` as the live runtime does. `scripts/performance_review.py` now takes its sequence and suppression baselines from `c4c0ea14`, so its comparisons still measure the pre-optimization code.
+
 **Measured findings, ordered by practical importance**
 
 Timings below are medians, in milliseconds, for the entire named workload, not per row. Every comparison checked outputs before timing. “20×” refers only to the stated stage. These ratios must not be multiplied together to predict pipeline performance.

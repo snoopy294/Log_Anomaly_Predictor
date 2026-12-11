@@ -27,9 +27,17 @@ from benchmark_metrics import per_attack_metrics, is_benign
 from detector_bundle import DetectorRuntime, load_detector_bundle
 
 
-def extracted(name):
-    """Execute the actual pure function AST without importing training/TF."""
-    tree = ast.parse((ROOT / 'new.py').read_text(encoding='utf-8'))
+# make_sequences_from_events and suppression_masks were replaced by their
+# vectorized versions after this review; baselines come from the reviewed commit.
+BASELINE_REF = 'c4c0ea14'
+
+
+def extracted(name, path='new.py'):
+    """Execute a pure function's AST, as of BASELINE_REF, without importing training/TF."""
+    import subprocess
+    source = subprocess.run(['git', 'show', f'{BASELINE_REF}:{path}'], cwd=ROOT, capture_output=True,
+                            check=True).stdout.decode('utf-8')
+    tree = ast.parse(source)
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
     env = {'np': np, 'pd': pd}
     exec(compile(ast.Module(body=[node], type_ignores=[]), 'new.py', 'exec'), env)
@@ -338,7 +346,7 @@ def model_cases(report):
 
 
 def extra_cases(report):
-    from benchmark_metrics import suppression_masks
+    suppression_masks = extracted('suppression_masks', 'benchmark_metrics.py')
     rng = np.random.default_rng(42)
     n = 50000
     frame = pd.DataFrame({'entity_id': rng.choice(['a', 'b', 'c', 'd'], n),

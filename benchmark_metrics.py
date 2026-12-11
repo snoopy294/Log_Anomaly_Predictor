@@ -102,6 +102,30 @@ def per_attack_metrics(labels, scores, threshold: float) -> dict:
     return output
 
 
+def attack_family_recalls(labels, scores, threshold: float) -> dict[str, float]:
+    """``{family: per_attack_metrics(...)[family]["recall"]}`` without the AUCs.
+
+    For callers that only need recall (candidate selection, drift studies):
+    one factorize and two bincounts instead of a ranking-metric pass per family.
+    """
+    labels = pd.Series(labels).fillna("").astype(str)
+    codes, families = pd.factorize(labels, sort=True)
+    values = np.asarray(scores, dtype=float)
+    pred = values >= threshold
+    total = np.bincount(codes, minlength=len(families))
+    hits = np.bincount(codes[pred], minlength=len(families))
+    attack = ~is_benign(families)
+    # per_attack_metrics fails on non-finite scores wherever its AUC is defined
+    # (benign rows present); keep failing there rather than silently counting
+    # NaN as "no alert".
+    # With both classes present every row is in some family's AUC population.
+    if attack.any() and (~attack).any() and not np.isfinite(values).all():
+        raise ValueError("Input contains NaN or infinity.")
+    # Same expression as per_attack_metrics so the floats are bit-identical.
+    return {str(families[i]): float(1 - (total[i] - hits[i]) / total[i])
+            for i in np.flatnonzero(attack)}
+
+
 def suppression_metrics(labels, raw_alert, suppressed_alert) -> dict:
     labels = pd.Series(labels)
     truth = ~is_benign(labels)
@@ -172,15 +196,25 @@ def suppression_masks(frame: pd.DataFrame, score_col: str, threshold: float,
         dst = frame["dst_parsed"].astype(str).isin(set(map(str, allowlist))).to_numpy()
         kept &= ~dst | (frame[score_col].to_numpy(float) >= threshold + allowlist_margin)
     if dedup_seconds > 0:
-        last: dict[str, pd.Timestamp] = {}
-        timestamps = pd.to_datetime(frame["timestamp"], utc=True)
-        for pos in np.flatnonzero(kept):
-            entity = str(frame.iloc[pos]["entity_id"])
-            now = timestamps.iloc[pos]
-            if entity in last and (now - last[entity]).total_seconds() < dedup_seconds:
+        # Pull columns into arrays once; row access via .iloc dominated the loop.
+        # The algorithm stays sequential: a suppressed alert must not restart
+        # the cooldown, so this cannot be a plain adjacent-difference test.
+        candidates = np.flatnonzero(kept)
+        entities = frame["entity_id"].to_numpy(object)[candidates]
+        stamps = pd.to_datetime(frame["timestamp"], utc=True).dt.as_unit("ns")
+        nanos = stamps.to_numpy("datetime64[ns]").view(np.int64)[candidates]
+        missing = stamps.isna().to_numpy()[candidates]
+        last: dict[str, int | None] = {}
+        for pos, raw_entity, now, is_nat in zip(candidates.tolist(), entities, nanos.tolist(),
+                                                missing.tolist()):
+            entity = str(raw_entity)
+            previous = last.get(entity, False)
+            # NaT on either side compares False, matching (NaT - t).total_seconds() < d.
+            if (previous is not False and previous is not None and not is_nat
+                    and (now - previous) / 1_000_000_000 < dedup_seconds):
                 kept[pos] = False
             else:
-                last[entity] = now
+                last[entity] = None if is_nat else now
     return raw, kept
 
 
