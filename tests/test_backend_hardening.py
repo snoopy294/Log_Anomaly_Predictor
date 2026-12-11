@@ -23,12 +23,26 @@ def test_debug_stays_off_unless_explicitly_enabled(value):
 
 def test_server_settings_read_from_env():
     settings = backend.server_settings_from_env(
-        {"HOST": "0.0.0.0", "PORT": "8080", "FLASK_DEBUG": "1"})
+        {"BACKEND_HOST": "0.0.0.0", "BACKEND_PORT": "8080", "FLASK_DEBUG": "1"})
     assert settings == {"host": "0.0.0.0", "port": 8080, "debug": True}
 
 
-def test_flask_app_debug_off_at_import():
-    assert backend.app.debug is False
+def test_ambient_host_and_port_are_ignored():
+    # tcsh exports HOST=<hostname>; other dev servers export PORT.
+    settings = backend.server_settings_from_env({"HOST": "myhost.lan", "PORT": "3000"})
+    assert settings["host"] == "127.0.0.1" and settings["port"] == 5000
+
+
+def test_main_runs_loopback_without_debug_by_default(monkeypatch):
+    for var in ("BACKEND_HOST", "BACKEND_PORT", "FLASK_DEBUG"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOST", "myhost.lan")
+    monkeypatch.setenv("PORT", "3000")
+    monkeypatch.setattr(backend, "load_model_and_config", lambda *a, **k: None)
+    calls = []
+    monkeypatch.setattr(backend.app, "run", lambda **kw: calls.append(kw))
+    backend.main()
+    assert calls == [{"threaded": True, "host": "127.0.0.1", "port": 5000, "debug": False}]
 
 
 def test_cors_defaults_to_localhost_only():

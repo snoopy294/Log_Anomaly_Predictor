@@ -44,10 +44,12 @@ def cors_origins_from_env(environ=os.environ) -> List[str]:
 
 def server_settings_from_env(environ=os.environ) -> Dict:
     """Host/port/debug for app.run. Defaults: loopback only, debug off.
+    Uses app-namespaced BACKEND_HOST/BACKEND_PORT so ambient HOST/PORT
+    (tcsh exports HOST; other dev servers export PORT) cannot change the bind.
     Debug is enabled only by an explicit FLASK_DEBUG=1/true/yes/on."""
     return {
-        "host": environ.get("HOST", "127.0.0.1"),
-        "port": int(environ.get("PORT", "5000")),
+        "host": environ.get("BACKEND_HOST", "127.0.0.1"),
+        "port": int(environ.get("BACKEND_PORT", "5000")),
         "debug": environ.get("FLASK_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"},
     }
 
@@ -607,7 +609,7 @@ def serve_dashboard():
 # MAIN
 # ============================================
 
-if __name__ == '__main__':
+def main():
     print("=" * 60)
     print("Starting Anomaly Detection API Server")
     print("=" * 60)
@@ -623,3 +625,7 @@ if __name__ == '__main__':
     print("\n" + "=" * 60)
 
     app.run(threaded=True, **settings)
+
+
+if __name__ == '__main__':
+    main()
