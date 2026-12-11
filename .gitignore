@@ -58,3 +58,6 @@ data/raw_unsw/
 data/NB15/
 data/NB15.zip
 outputs/runs/
+
+# Performance review benchmark output (regenerate with scripts/performance_review.py)
+performance-review-*.json
