@@ -5,12 +5,19 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SENTRY-AI | Log Anomaly Detection</title>
-    <!-- React & Libraries — ORDER MATTERS: Babel must load AFTER Recharts -->
-    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-    <script src="https://unpkg.com/prop-types@15/prop-types.min.js"></script>
-    <script src="https://unpkg.com/recharts@2/umd/Recharts.js"></script>
-    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- React & Libraries — ORDER MATTERS: Babel must load AFTER Recharts.
+         Exact versions plus Subresource Integrity: the browser refuses a file
+         whose bytes differ from what was reviewed. Update version and hash together. -->
+    <script crossorigin="anonymous" src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"
+        integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z"></script>
+    <script crossorigin="anonymous" src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"
+        integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"></script>
+    <script crossorigin="anonymous" src="https://unpkg.com/prop-types@15.8.1/prop-types.min.js"
+        integrity="sha384-/AfDwVDXNopzPvhxMPQ11y1OCpR6mVkWx47qzSwIiquvxkcMkZddEzDNtIOtfCpk"></script>
+    <script crossorigin="anonymous" src="https://unpkg.com/recharts@2.15.4/umd/Recharts.js"
+        integrity="sha384-8WLbYxXTeAFm5KD1lWOhUghb4T1QP+Y15d4aEGIFc6zzN2BMObhTK1u7mXiLbp8p"></script>
+    <script crossorigin="anonymous" src="https://unpkg.com/@babel/standalone@8.1.7/babel.min.js"
+        integrity="sha384-Wv3/xpT+dOiBgwXcvFGQAQ/3jEKRRPONDlIHFFpnwBhkF/fuufdAzF0CUG8I/J+t"></script>
 
     <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -20,7 +27,8 @@
         rel="stylesheet">
 
     <!-- Lucide Icons -->
-    <script src="https://unpkg.com/lucide@latest"></script>
+    <script crossorigin="anonymous" src="https://unpkg.com/lucide@1.91.0/dist/umd/lucide.min.js"
+        integrity="sha384-irLN+wg5WEOaCs8zOyygOwtmIgLKGCUXtpgUPl16i0Uvf4sqMZEAAXQKPC5fYlj6"></script>
 
     <div id="error-console"
         style="position: fixed; top: 0; left: 0; width: 100%; z-index: 10000; background: rgba(255,0,0,0.9); color: white; padding: 10px; font-family: monospace; display: none;">
@@ -29,7 +37,10 @@
         window.onerror = function (msg, url, line) {
             const err = document.getElementById('error-console');
             err.style.display = 'block';
-            err.innerHTML += `<div>${msg} at ${line}</div>`;
+            // textContent: an error message can carry markup from data; never parse it.
+            const row = document.createElement('div');
+            row.textContent = `${msg} at ${line}`;
+            err.appendChild(row);
         };
     </script>
 
@@ -503,7 +514,7 @@
         if (typeof window.Recharts === 'undefined') {
             console.error("Recharts library failed to load!");
             document.getElementById('error-console').style.display = 'block';
-            document.getElementById('error-console').innerHTML = "Error: Recharts library not found. Check if recharts.js is loaded correctly.";
+            document.getElementById('error-console').textContent = "Error: Recharts library not found. Check if recharts.js is loaded correctly.";
         }
 
         const RechartsLib = window.Recharts || {};

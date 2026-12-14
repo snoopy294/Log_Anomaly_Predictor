@@ -104,7 +104,7 @@ def _sequences_reference(df, tok_map, seq_len, step):
     X_list, y_list, t_list, e_list, label_list, rid_list = [], [], [], [], [], []
     for ent, g in df.groupby("entity_id", sort=False):
         ev = g["tok_id"].to_numpy(np.int32)
-        ts = g["timestamp"].astype("int64").to_numpy(np.int64)
+        ts = g["timestamp"].dt.as_unit("ns").astype("int64").to_numpy(np.int64)  # contract: epoch ns
         lbl = g["Label"].astype(str).to_numpy(object)
         rid = g["event_row_id"].to_numpy(np.int64)
         if len(ev) < seq_len + 1:

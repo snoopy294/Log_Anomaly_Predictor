@@ -455,12 +455,20 @@ class DetectorRuntime:
                     result = self._score(entity, context, event, state, precomputed_nll, details,
                                          precomputed_features)
                 if update:
+                    # Commit: only an ingested event changes state. A preview
+                    # (update=False) is evaluated exactly the same way but
+                    # leaves the cooldown, context and counters untouched.
+                    ts = event["timestamp"]
+                    if result is not None and result["is_anomaly"]:
+                        state.last_alert_time = (ts if state.last_alert_time is None
+                                                 else max(state.last_alert_time, ts))
+                    # Context is kept in arrival order; first/last seen are
+                    # event-time bounds, so a late event never moves them back.
                     state.buffer.append(event)
                     del state.buffer[:-seq_len]
                     state.events_seen += 1
-                    if state.first_seen is None:
-                        state.first_seen = event["timestamp"]
-                    state.last_seen = event["timestamp"]
+                    state.first_seen = ts if state.first_seen is None else min(state.first_seen, ts)
+                    state.last_seen = ts if state.last_seen is None else max(state.last_seen, ts)
                 if on_result is not None:
                     on_result(event, result, len(context))
                 return result
@@ -499,20 +507,25 @@ class DetectorRuntime:
                                      "baseline_scale": max(std, 1e-6), "abs_robust_z": abs(nll_z)}}
             score, top_feature = nll_z, "nll"
         threshold = self.threshold
-        suppressed = (str(event["dst_id"]) in self.allowlist
-                      and score < threshold + float(self.bundle["score_definition"].get("allowlist_margin", 0)))
+        # Suppression only ever applies to a raw crossing: a score below the
+        # threshold is "not an alert", never "a suppressed alert".
+        raw_crossing = bool(score >= threshold)
+        allowlisted = (str(event["dst_id"]) in self.allowlist
+                       and score < threshold + float(self.bundle["score_definition"].get("allowlist_margin", 0)))
         dedup_seconds = int(self.bundle["score_definition"].get("dedup_seconds", 0))
         timestamp = event["timestamp"]
+        # Cooldown is a window around the entity's latest alert on both sides,
+        # so a late-arriving event from the same burst is a duplicate too, while
+        # a late event far from it is judged on its own score.
         duplicate = (dedup_seconds > 0 and state.last_alert_time is not None
-                     and (timestamp - state.last_alert_time).total_seconds() < dedup_seconds)
-        is_anomaly = bool(score >= threshold and not suppressed and not duplicate)
-        if is_anomaly:
-            state.last_alert_time = timestamp
+                     and abs((timestamp - state.last_alert_time).total_seconds()) < dedup_seconds)
+        blocked = bool(allowlisted or duplicate)
+        is_anomaly = bool(raw_crossing and not blocked)
         result = {"entity_id": entity, "timestamp": timestamp, "score": score,
                   "threshold": threshold, "nll": nll, "nll_z": nll_z,
                   "top_contributing_feature": top_feature,
-                  "is_anomaly": is_anomaly,
-                  "suppressed": bool(suppressed or duplicate), "model_version": self.bundle["model_version"],
+                  "is_anomaly": is_anomaly, "raw_crossing": raw_crossing,
+                  "suppressed": bool(raw_crossing and blocked), "model_version": self.bundle["model_version"],
                   "warm_up_state": "warm", "batch_one_latency_ms": self.last_latency_ms}
         if details:
             result.update({"score_variant": variant, "feature_contributions": contributions,

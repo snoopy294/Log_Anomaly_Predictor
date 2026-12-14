@@ -285,6 +285,16 @@ def health_check():
     })
 
 
+@app.route('/api/ready', methods=['GET'])
+def readiness_check():
+    """Readiness: 200 only when a detector is loaded and events can be scored.
+    /api/health stays a liveness probe and answers 200 either way."""
+    ready = DETECTOR_RUNTIME is not None
+    return jsonify({"ready": ready,
+                    "model_version": MODEL_META.get("model_version") if ready and MODEL_META else None}), \
+        (200 if ready else 503)
+
+
 @app.route('/api/schema', methods=['GET'])
 def get_schema():
     """The event schema the loaded bundle expects, for clients and the dashboard."""

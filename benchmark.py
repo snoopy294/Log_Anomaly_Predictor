@@ -16,6 +16,7 @@ from sklearn.ensemble import IsolationForest
 
 from benchmark_metrics import attack_family_recalls, frozen_operating_point, is_benign
 from datasets import sha256_file, split_manifest
+from preprocessing import epoch_ns
 from benchmark_metrics import calibrate_threshold
 
 
@@ -81,10 +82,12 @@ def multi_timescale_features(events: pd.DataFrame, windows=(8, 32, 128)) -> pd.D
     for entity, group in ordered.groupby("entity_id", sort=False):
         n = len(group)
         pos = np.arange(n)
-        ts = pd.to_datetime(group["timestamp"], utc=True).astype("int64").to_numpy() / 1e9
+        ts = epoch_ns(group["timestamp"]) / 1e9
         token = group["event_type"].astype(str).to_numpy()
         peer = group["dst_id"].astype(str).to_numpy()
         byte = np.log1p(np.clip(group["bytes"].to_numpy(float), 0, None))
+        # "Service": the port under the proto:port scheme, the port class
+        # (TCP_WELL_KNOWN ...) under the CICIDS scheme. Not literal port diversity.
         port = group["event_type"].astype(str).str.rsplit(":", n=1).str[-1].to_numpy()
 
         token_codes, _ = pd.factorize(token)
@@ -112,7 +115,7 @@ def multi_timescale_features(events: pd.DataFrame, windows=(8, 32, 128)) -> pd.D
             repetition = token_win.max(axis=1) / win_len
 
             port_win = _windowed(port_cum, width)
-            port_diversity = (port_win > 0).sum(axis=1)
+            service_diversity = (port_win > 0).sum(axis=1)
 
             fanout, peer_novelty = _peer_window_stats(peer_codes, width)
 
@@ -123,7 +126,7 @@ def multi_timescale_features(events: pd.DataFrame, windows=(8, 32, 128)) -> pd.D
             bytes_std = np.sqrt(bytes_var)
 
             values = {"rate": rate, "repetition": repetition, "peer_novelty": peer_novelty,
-                     "port_diversity": port_diversity, "bytes_mean": bytes_mean,
+                     "service_diversity": service_diversity, "bytes_mean": bytes_mean,
                      "bytes_std": bytes_std, "fanout": fanout}
             for name, array in values.items():
                 result.loc[group.index, f"w{width}_{name}"] = array

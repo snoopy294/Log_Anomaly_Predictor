@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -14,15 +15,26 @@ UNSW_REQUIRED = {"Stime", "dstip", "srcip", "proto", "dsport", "sbytes", "dbytes
 UNSW_EVENT_TYPE_SCHEMES = ("proto_port", "cicids")
 
 
+UNKNOWN_ATTACK = "ATTACK"   # family for a positive numeric label with no usable family name
+
+
 def normalize_label(value: object, numeric_label: object | None = None) -> str:
-    """Return a stable BENIGN label while retaining named attack families."""
+    """Canonical label: binary truth from the numeric label when it is present,
+    otherwise from the family text; named attack families are kept.
+
+    numeric 0 -> BENIGN (even if a family is named: the conflict is reported
+    by ``label_conflicts``); numeric != 0 -> the family, or ``ATTACK`` when the
+    family is blank or a benign word; numeric missing -> the family text, with
+    the benign words mapped to BENIGN.
+    """
     numeric = pd.to_numeric(pd.Series([numeric_label]), errors="coerce").iloc[0]
-    if pd.notna(numeric) and int(numeric) == 0:
-        return "BENIGN"
     text = "" if value is None else str(value).strip()
-    if text.lower() in BENIGN_LABELS:
-        return "BENIGN"
-    return text or ("ATTACK" if pd.notna(numeric) and int(numeric) else "BENIGN")
+    text_benign = text.lower() in BENIGN_LABELS
+    if pd.notna(numeric):
+        if int(numeric) == 0:
+            return "BENIGN"
+        return UNKNOWN_ATTACK if text_benign else text
+    return "BENIGN" if text_benign else text
 
 
 def normalize_labels(values, numeric_labels) -> list[str]:
@@ -41,9 +53,27 @@ def normalize_labels(values, numeric_labels) -> list[str]:
     text = np.asarray(["" if v is None else str(v).strip() for v in values], dtype=object)
     if len(text) != len(number):
         raise ValueError("values and numeric_labels must have the same length")
-    benign = pd.Series(text, dtype=object).str.lower().isin(BENIGN_LABELS).to_numpy()
-    benign = benign | (~np.isnan(number) & (np.trunc(number) == 0))
-    return np.where(benign, "BENIGN", text).tolist()
+    text_benign = pd.Series(text, dtype=object).str.lower().isin(BENIGN_LABELS).to_numpy()
+    known = ~np.isnan(number)
+    numeric_benign = known & (np.trunc(number) == 0)
+    numeric_attack = known & ~numeric_benign
+    label = np.where(text_benign, "BENIGN", text)
+    label = np.where(numeric_attack & text_benign, UNKNOWN_ATTACK, label)
+    return np.where(numeric_benign, "BENIGN", label).tolist()
+
+
+def label_conflicts(values, numeric_labels) -> int:
+    """Rows whose numeric label and a *named* family disagree on attack membership.
+    A blank family is missing information, not a contradiction."""
+    number = pd.to_numeric(pd.Series(list(numeric_labels), dtype=object), errors="coerce").to_numpy(
+        dtype=float, na_value=np.nan)
+    text = pd.Series(["" if v is None else str(v).strip() for v in values], dtype=object)
+    lowered = text.str.lower()
+    text_benign = lowered.isin(BENIGN_LABELS).to_numpy()
+    named = ~lowered.isin({"", "nan", "none"}).to_numpy()
+    known = np.isfinite(number) & named
+    numeric_attack = known & (np.trunc(np.where(known, number, 0)) != 0)
+    return int((known & (numeric_attack == text_benign)).sum())
 
 
 def adapt_unsw_nb15(df: pd.DataFrame, *, drop_malformed: bool = True,
@@ -56,8 +86,8 @@ def adapt_unsw_nb15(df: pd.DataFrame, *, drop_malformed: bool = True,
 
     ``event_type_scheme="cicids"`` maps protocol/port to the CICIDS port-class
     tokens (``TCP_WELL_KNOWN`` ...) so a frozen CICIDS bundle's vocabulary
-    applies; non-numeric ports (e.g. hex ``0x000b``) fall into ``_REGISTERED``
-    exactly as CICIDS's own NaN-port rule does.
+    applies. Hex ports (``0x000b``) are parsed as numbers; missing or invalid
+    ports fall into ``_REGISTERED`` exactly as CICIDS's own missing-port rule.
     """
     if event_type_scheme not in UNSW_EVENT_TYPE_SCHEMES:
         raise ValueError(f"event_type_scheme must be one of {UNSW_EVENT_TYPE_SCHEMES}, "
@@ -74,7 +104,9 @@ def adapt_unsw_nb15(df: pd.DataFrame, *, drop_malformed: bool = True,
     proto = source["proto"].astype("string").str.strip().str.lower()
     dsport = source["dsport"].astype("string").str.strip()
     attack = source["attack_cat"] if "attack_cat" in source else pd.Series("", index=source.index)
-    numeric = source["label"] if "label" in source else pd.Series(np.nan, index=source.index)
+    # The full release names the binary column "Label"; older copies use "label".
+    label_col = next((c for c in source.columns if c.lower() == "label"), None)
+    numeric = source[label_col] if label_col else pd.Series(np.nan, index=source.index)
 
     if event_type_scheme == "cicids":
         from cicids_to_clean import event_type_from_proto_dport
@@ -92,6 +124,10 @@ def adapt_unsw_nb15(df: pd.DataFrame, *, drop_malformed: bool = True,
         "bytes": sbytes + dbytes,
         "Label": normalize_labels(attack, numeric),
     })
+    conflicts = label_conflicts(attack, numeric)
+    if conflicts:
+        warnings.warn(f"UNSW-NB15: {conflicts} rows have a numeric label that contradicts attack_cat; "
+                      "the numeric label decides attack membership", stacklevel=2)
     # The full release spells one family two ways; count it once in macro recall.
     out["Label"] = out["Label"].replace({"Backdoors": "Backdoor"})
     malformed = (out["timestamp"].isna() | out["entity_id"].isna() |
@@ -101,7 +137,9 @@ def adapt_unsw_nb15(df: pd.DataFrame, *, drop_malformed: bool = True,
         raise ValueError(f"UNSW-NB15 contains {int(malformed.sum())} malformed required rows")
     out = out.loc[~malformed].copy()
     out["bytes"] = out["bytes"].clip(lower=0).astype(float)
-    return out.sort_values("timestamp", kind="stable").reset_index(drop=True)
+    out = out.sort_values("timestamp", kind="stable").reset_index(drop=True)
+    out.attrs["label_conflicts"] = conflicts
+    return out
 
 
 def chronological_split(df: pd.DataFrame, train_frac: float, val_frac: float):

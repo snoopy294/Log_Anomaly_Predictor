@@ -44,7 +44,8 @@ def run_ablation(development: pd.DataFrame, test: pd.DataFrame, bundle: dict, mo
     for variant, column in VARIANTS.items():
         threshold = calibrate_threshold(dev[column].to_numpy(float)[dev_benign], target_fpr)
         calibration = {"split": "development", "benign_rows": int(dev_benign.sum()),
-                       "target_fpr": float(target_fpr), "labels_used_for_threshold": False}
+                       "target_fpr": float(target_fpr), "labels_used_for_threshold": True,
+                       "attack_labels_used_for_threshold": False}
         families = per_attack_metrics(tst["Label"], tst[column], threshold)
         result["variants"][variant] = {
             "score_column": column,

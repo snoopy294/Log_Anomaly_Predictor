@@ -177,6 +177,10 @@ published even when they are lower than earlier experiments.
   reports frozen-test metrics for both the raw threshold and the deployed policy under
   `metrics_summary.json` → `suppression.frozen_test`. The released bundle ships with suppression
   off, so its deployed policy equals the raw threshold and the published numbers describe it.
+  **Caveat:** the 99.97% / 97% figures were measured before a timestamp-unit fix: pandas 3 stores
+  parsed times in microseconds, which the run decoded as nanoseconds, compressing time 1000x so
+  the 300-second cooldown effectively spanned days. They overstate suppression and need a rerun.
+  Raw-threshold detection metrics do not depend on elapsed time and are unaffected.
 - **Testbed data.** CICIDS2017 and UNSW-NB15 are generated lab traffic. These numbers are not a
   claim about production performance.
 
@@ -202,7 +206,9 @@ whenever `model.keras` is present.
 **One process owns the live state.** Each entity's context, its suppression cooldown, the alert
 list, counters and timeline live in the server process; per-entity locks make
 score-then-append atomic under threads. Run one process (`python backend.py`, or
-`gunicorn -w 1 --threads 8 backend:app`). Multiple worker processes would split an entity's
+`gunicorn -w 1 --threads 8 wsgi:app`; `wsgi.py` loads the bundle at import, while `backend:app`
+alone would serve without a detector). `/api/health` is liveness; `/api/ready` returns 503 until a
+detector is loaded. Multiple worker processes would split an entity's
 events between them and break causal scoring; to scale out, shard entities across independent
 instances. `BACKEND_MAX_ENTITIES` (default 50 000) bounds memory by evicting the least recently
 seen idle entity, which then warms up again.

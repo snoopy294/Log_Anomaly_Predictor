@@ -16,6 +16,20 @@ from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 
+def epoch_ns(values) -> np.ndarray:
+    """UTC instants as int64 nanoseconds since the epoch, whatever the stored unit.
+
+    pandas 3 keeps parsed datetimes at the resolution it inferred (often
+    microseconds), so ``astype("int64")`` returns a unit that depends on how
+    the column was built. Every integer time in the pipeline goes through here
+    and is decoded with an explicit ``unit="ns"``.
+    """
+    stamps = pd.to_datetime(pd.Series(values) if not isinstance(values, pd.Series) else values, utc=True)
+    if stamps.isna().any():
+        raise ValueError("cannot convert missing timestamps to epoch nanoseconds")
+    return stamps.dt.as_unit("ns").to_numpy("datetime64[ns]").view(np.int64)
+
+
 # Versioned event schema. Bump the version whenever a field's meaning changes;
 # a bundle records the schema it was trained on and the server refuses a bundle
 # whose schema it does not implement.

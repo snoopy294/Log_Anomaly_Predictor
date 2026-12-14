@@ -21,7 +21,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from datasets import BENIGN_LABELS, normalize_label
+from datasets import BENIGN_LABELS
 from benchmark import _peer_window_stats
 from benchmark_metrics import per_attack_metrics, is_benign
 from detector_bundle import DetectorRuntime, load_detector_bundle
@@ -42,6 +42,11 @@ def extracted(name, path='new.py'):
     env = {'np': np, 'pd': pd}
     exec(compile(ast.Module(body=[node], type_ignores=[]), 'new.py', 'exec'), env)
     return env[name]
+
+
+# Label semantics changed after the review (numeric label now decides binary
+# truth); the speedup case benchmarks the reviewed scalar against its vector form.
+normalize_label = extracted('normalize_label', 'datasets.py')
 
 
 def timed(fn, repeats):

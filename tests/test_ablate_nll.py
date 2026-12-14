@@ -21,7 +21,9 @@ def test_run_ablation_reports_three_variants_on_test_rows_only():
     for variant in result["variants"].values():
         point = variant["frozen_operating_point"]
         assert 0.0 <= point["observed_test_fpr"] <= 1.0
-        assert point["calibration_population"]["labels_used_for_threshold"] is False
+        # Benign labels choose the calibration rows; attack labels never do.
+        assert point["calibration_population"]["labels_used_for_threshold"] is True
+        assert point["calibration_population"]["attack_labels_used_for_threshold"] is False
     json.dumps(result, allow_nan=False)
 
 

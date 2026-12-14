@@ -12,7 +12,7 @@ def _multi_timescale_features_reference(events: pd.DataFrame, windows) -> pd.Dat
     ordered = events.sort_values(["entity_id", "timestamp"], kind="stable").copy()
     result = pd.DataFrame(index=ordered.index)
     for entity, group in ordered.groupby("entity_id", sort=False):
-        ts = pd.to_datetime(group["timestamp"], utc=True).astype("int64").to_numpy() / 1e9
+        ts = pd.to_datetime(group["timestamp"], utc=True).dt.as_unit("ns").astype("int64").to_numpy() / 1e9
         token = group["event_type"].astype(str).to_numpy()
         peer = group["dst_id"].astype(str).to_numpy()
         byte = np.log1p(np.clip(group["bytes"].to_numpy(float), 0, None))
@@ -30,7 +30,7 @@ def _multi_timescale_features_reference(events: pd.DataFrame, windows) -> pd.Dat
                              len(current_peers - history) / max(1, len(current_peers)),
                              len(set(port[start:i + 1])), float(byte[start:i + 1].mean()),
                              float(byte[start:i + 1].std()), len(current_peers)))
-            names = ("rate", "repetition", "peer_novelty", "port_diversity",
+            names = ("rate", "repetition", "peer_novelty", "service_diversity",
                      "bytes_mean", "bytes_std", "fanout")
             for pos, name in enumerate(names):
                 result.loc[group.index, f"w{width}_{name}"] = [row[pos] for row in rows]
@@ -87,7 +87,7 @@ def test_multiscale_features_are_causal_and_complete():
                           "entity_id": ["e"] * 4, "event_type": ["tcp:80"] * 4,
                           "dst_id": ["a", "a", "b", "c"], "bytes": [1, 2, 3, 4]})
     features = multi_timescale_features(frame, windows=(2,))
-    assert {"w2_rate", "w2_repetition", "w2_peer_novelty", "w2_port_diversity",
+    assert {"w2_rate", "w2_repetition", "w2_peer_novelty", "w2_service_diversity",
             "w2_bytes_mean", "w2_bytes_std", "w2_fanout"} == set(features.columns)
     assert features.loc[0, "w2_fanout"] == 1
     assert features.loc[3, "w2_fanout"] == 2

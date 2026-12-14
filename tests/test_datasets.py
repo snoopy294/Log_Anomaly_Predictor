@@ -54,7 +54,7 @@ def test_unsw_cicids_event_type_scheme_matches_cicids_vocabulary():
                         "sbytes": [1] * 6, "dbytes": [1] * 6})
     out = adapt_unsw_nb15(raw, event_type_scheme="cicids")
     assert out["event_type"].tolist() == ["TCP_WELL_KNOWN", "UDP_WELL_KNOWN", "P0_WELL_KNOWN",
-                                          "TCP_EPHEMERAL", "TCP_REGISTERED", "TCP_REGISTERED"]
+                                          "TCP_EPHEMERAL", "TCP_WELL_KNOWN", "TCP_REGISTERED"]  # 0x000b is port 11
 
 
 def test_unsw_unknown_event_type_scheme_is_rejected():

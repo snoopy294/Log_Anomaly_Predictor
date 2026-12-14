@@ -36,11 +36,12 @@ import sys
 from datasets import (adapt_unsw_nb15, chronological_split, cicids_day_split,
                       sha256_file, split_manifest)
 from benchmark_metrics import (calibrate_threshold, diagnostic_metrics, evaluate_policy,
-                               frozen_operating_point, per_attack_metrics, select_suppression_policy,
+                               frozen_operating_point, is_benign, per_attack_metrics,
+                               select_suppression_policy,
                                latency_benchmark)
 from detector_bundle import save_detector_bundle
 from model import TakeLastToken  # noqa: F401  (re-exported; the layer lives in model.py)
-from preprocessing import bucket_bytes, bucket_dst  # noqa: F401  (shared with serving)
+from preprocessing import bucket_bytes, bucket_dst, epoch_ns  # noqa: F401  (shared with serving)
 
 # -----------------------------
 # Utilities
@@ -221,14 +222,14 @@ def plot_entity_timelines(all_scores_df: pd.DataFrame, alerts_df: pd.DataFrame, 
 
     df["_key"] = (
         df["entity_id"].astype(str) + "|" +
-        df["timestamp"].astype("int64").astype(str) + "|" +
+        pd.Series(epoch_ns(df["timestamp"]), index=df.index).astype(str) + "|" +
         df["true_next_event"].astype(str)
     )
     al = alerts_df.copy()
     al["timestamp"] = pd.to_datetime(al["timestamp"], utc=True)
     al["_key"] = (
         al["entity_id"].astype(str) + "|" +
-        al["timestamp"].astype("int64").astype(str) + "|" +
+        pd.Series(epoch_ns(al["timestamp"]), index=al.index).astype(str) + "|" +
         al["true_next_event"].astype(str)
     )
     alert_keys = set(al["_key"].tolist())
@@ -417,6 +418,59 @@ def split_time_within_groups(df: pd.DataFrame, train_frac: float, val_frac: floa
     # chronological, and never reads Label.
     return chronological_split(df, train_frac, val_frac)
 
+def train_early_stop_split(df_tr: pd.DataFrame, min_events_per_entity: int, train_only_label: str = "",
+                           early_frac: float = 0.1):
+    """TRAIN partition -> (fit rows, early-stopping rows), both from TRAIN only.
+
+    Order matters for leakage: optional label filter, then a chronological
+    cut (the last ``early_frac`` of rows by time is the early-stopping tail),
+    then entity eligibility counted on the fit rows alone. Rows after the cut
+    never decide which entities are fitted, and validation is never reused for
+    early stopping, so calibration stays independent of training choices.
+    """
+    if train_only_label:
+        n_before = len(df_tr)
+        df_tr = filter_train_by_label(df_tr, train_only_label)
+        print(f"[train-filter] Label=={train_only_label!r}: TRAIN {n_before} -> {len(df_tr)} rows")
+    if len(df_tr) < 2:
+        raise RuntimeError("TRAIN population is empty or too small after label filtering")
+    ordered = df_tr.sort_values("timestamp", kind="stable")
+    cut = int(len(ordered) * (1 - early_frac))
+    fit, early = ordered.iloc[:cut].copy(), ordered.iloc[cut:].copy()
+    fit = filter_entities(fit, min_events_per_entity)
+    if len(fit) == 0:
+        raise RuntimeError("No TRAIN data after temporal splitting/filtering. Lower --min_events_per_entity.")
+    early = early[early["entity_id"].isin(set(fit["entity_id"]))].copy()
+    return fit, early
+
+
+def training_signature(*, vocab, bytes_edges, seq_len, dst_keep) -> dict:
+    """Everything that fixes what a token id means; resuming requires an exact match."""
+    import hashlib
+    body = {"vocab": list(vocab), "bytes_edges": [float(x) for x in bytes_edges],
+            "seq_len": int(seq_len), "destinations": sorted(map(str, dst_keep))}
+    digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()
+    return {"sha256": digest, "vocab_size": len(body["vocab"]) + 2, "seq_len": body["seq_len"]}
+
+
+def signature_path(model_path: str) -> str:
+    return model_path.replace(".keras", "_signature.json")
+
+
+def check_resume_signature(model_path: str, current: dict) -> None:
+    """Refuse to resume a model whose tokenization differs from this run's."""
+    path = signature_path(model_path)
+    if not os.path.exists(path):
+        raise RuntimeError(f"--resume: {path} is missing, so {model_path} cannot be shown to share this "
+                           "run's vocabulary, byte bins and sequence length; train without --resume")
+    with open(path, encoding="utf-8") as fh:
+        saved = json.load(fh)
+    if saved.get("sha256") != current["sha256"]:
+        raise RuntimeError(f"--resume: {model_path} was trained on a different tokenization "
+                           f"(signature {saved.get('sha256', '?')[:12]} != {current['sha256'][:12]}); "
+                           "train without --resume")
+
+
 def filter_train_by_label(df_tr: pd.DataFrame, label: str) -> pd.DataFrame:
     """Restrict a TRAIN partition to rows matching `label` (e.g. "BENIGN").
 
@@ -505,7 +559,7 @@ def make_sequences_from_events(df: pd.DataFrame, tok_map: dict, seq_len: int, st
     windows = np.lib.stride_tricks.sliding_window_view(tok, seq_len)
     X = windows[ends - seq_len]
     y = tok[ends]
-    t = df["timestamp"].astype("int64").to_numpy(np.int64)[ends]
+    t = epoch_ns(df["timestamp"])[ends]  # int64 ns, decode with unit="ns"
     e = ent[ends]
     lab = df["Label"].astype(str).to_numpy(object)[ends]
     rid_end = df["event_row_id"].to_numpy(np.int64)[ends]
@@ -838,7 +892,7 @@ def score_anomalies_df(nll: np.ndarray, top_ids: np.ndarray, top_ps: np.ndarray,
 
     scores_all = pd.DataFrame({
         "entity_id": entities.astype(str),
-        "timestamp": pd.to_datetime(t, utc=True),
+        "timestamp": pd.to_datetime(t, utc=True, unit="ns"),
         "end_row_id": end_row_id.astype(np.int64),
         "Label": labels.astype(str),
         "true_next_event": [tok_to_name(i) for i in y],
@@ -863,15 +917,13 @@ def score_anomalies_df(nll: np.ndarray, top_ids: np.ndarray, top_ps: np.ndarray,
                               allowlist_dst, allowlist_margin)
     return scores_all, alerts_df
 
-def detection_metrics(scores_df, score_col, positive_labels=None, alert_z_thresh=3.0):
+def detection_metrics(scores_df, score_col, alert_z_thresh=3.0):
     """Compute detection metrics from scored DataFrame.
     Returns a dict safe to embed in metrics_summary.json.
-    Positive class = any Label not in the Normal/benign set.
+    Positive class = any Label that benchmark_metrics.is_benign rejects (the
+    one benign definition every metric in the project uses).
     """
-    if positive_labels is None:
-        positive_labels = {"Normal", "BENIGN", "0", ""}
-
-    y_true = (~scores_df["Label"].isin(positive_labels)).astype(int).values
+    y_true = (~is_benign(scores_df["Label"])).astype(int)
     scores = scores_df[score_col].values
 
     if len(np.unique(y_true)) < 2:
@@ -891,18 +943,15 @@ def detection_metrics(scores_df, score_col, positive_labels=None, alert_z_thresh
     return result
 
 
-def detection_metrics_by_label(scores_df, score_col, benign_labels=None, threshold=3.0):
+def detection_metrics_by_label(scores_df, score_col, threshold=3.0):
     """Per-attack-type ROC-AUC breakdown: for each non-benign Label present in
     scores_df, compute ROC-AUC of that label's rows vs. all BENIGN rows using
     score_col. Lets us confirm specific attack types (DoS Hulk, PortScan,
     DDoS, ...) are actually separable from normal traffic, not just the
     aggregate detection_metrics() number which mixes all attack types together.
     """
-    if benign_labels is None:
-        benign_labels = {"Normal", "BENIGN", "0", ""}
-
     out = per_attack_metrics(scores_df["Label"], scores_df[score_col], threshold)
-    n_benign = int(scores_df["Label"].isin(benign_labels).sum())
+    n_benign = int(is_benign(scores_df["Label"]).sum())
     for values in out.values():
         values["n_positive"] = values["sample_count"]
         values["n_benign_compared"] = n_benign
@@ -955,18 +1004,8 @@ def main():
 
 
     # 2) Split TRAIN events BEFORE fitting bucketing/vocab
-    train_prefiltered = False
-    df_early = None
     if args.split_mode == "cicids_days":
-        day3, df_va, df_te_internal = cicids_day_split(df)
-        day3 = filter_entities(day3, args.min_events_per_entity)
-        if args.train_only_label:
-            day3 = filter_train_by_label(day3, args.train_only_label)
-            train_prefiltered = True
-        if len(day3) < 2:
-            raise RuntimeError("CICIDS July 3 benign training population is empty or too small")
-        cut = int(len(day3) * .9)
-        df_tr, df_early = day3.iloc[:cut].copy(), day3.iloc[cut:].copy()
+        df_tr, df_va, df_te_internal = cicids_day_split(df)
     elif args.split_mode == "time":
         df_tr, df_va, df_te_internal = split_time_within_groups(df, args.train_frac, args.val_frac)
     elif args.split_mode == "entity":
@@ -977,23 +1016,8 @@ def main():
         df_va, _, _ = split_time_within_groups(df_va0, 0.50, 0.0)
         df_te_internal, _, _ = split_time_within_groups(df_te0, 0.50, 0.0)
 
-    if args.split_mode != "cicids_days":
-        df_tr = filter_entities(df_tr, args.min_events_per_entity)
-    if len(df_tr) == 0:
-        raise RuntimeError("No TRAIN data after temporal splitting/filtering. Lower --min_events_per_entity.")
-
-    if args.train_only_label and not train_prefiltered:
-        n_before = len(df_tr)
-        benign_train = filter_train_by_label(df_tr, args.train_only_label)
-        print(f"[train-filter] Label=={args.train_only_label!r}: TRAIN {n_before} -> {len(benign_train)} rows")
-        if len(benign_train) == 0:
-            raise RuntimeError(f"No TRAIN rows remain after --train_only_label={args.train_only_label!r}.")
-        cut = int(len(benign_train) * .9)
-        df_tr, df_early = benign_train.iloc[:cut].copy(), benign_train.iloc[cut:].copy()
-        train_prefiltered = True
-
-    if df_early is None:
-        df_early = df_va.copy()
+    # Early stopping always uses the chronological tail of TRAIN, never validation.
+    df_tr, df_early = train_early_stop_split(df_tr, args.min_events_per_entity, args.train_only_label)
 
     # 3) Fit tokenization pieces on TRAIN ONLY
     dst_keep = fit_dst_vocab(df_tr, top_n=args.dst_top_n)
@@ -1021,18 +1045,15 @@ def main():
         dst_keep, bytes_edges, df_tr["event_type"].astype(str).unique())
     vocab_size = len(vocab) + 2  # PAD=0, UNK=1
 
-    # Resume safety check
-    def model_vocab_size(m): return int(m.output_shape[-1])
-
+    # Resume safety check: the saved model must share this run's exact
+    # tokenization (vocabulary, byte edges, destinations, sequence length),
+    # not merely its width.
+    signature = training_signature(vocab=vocab, bytes_edges=bytes_edges, seq_len=args.seq_len,
+                                   dst_keep=dst_keep)
     if args.resume and os.path.exists(args.best_model_path):
+        check_resume_signature(args.best_model_path, signature)
         print(f"Resuming from existing model: {args.best_model_path}")
-        loaded = keras.models.load_model(args.best_model_path)
-        if model_vocab_size(loaded) != vocab_size:
-            print(f"[WARN] Saved model vocab_size={model_vocab_size(loaded)} but current run vocab_size={vocab_size}.")
-            print("[WARN] Not resuming. Training new model from scratch.")
-            model = build_transformer_next_event_model(vocab_size=vocab_size, seq_len=args.seq_len)
-        else:
-            model = loaded
+        model = keras.models.load_model(args.best_model_path)
     else:
         print("Training a new model from scratch")
         model = build_transformer_next_event_model(vocab_size=vocab_size, seq_len=args.seq_len)
@@ -1065,6 +1086,9 @@ def main():
              .prefetch(tf.data.AUTOTUNE))
 
     print("Model ready. Starting fit()...")
+    ensure_dir(os.path.dirname(args.best_model_path) or ".")
+    with open(signature_path(args.best_model_path), "w", encoding="utf-8") as fh:
+        json.dump(signature, fh, indent=2)
     callbacks = [
         keras.callbacks.EarlyStopping(monitor="val_loss", patience=4, restore_best_weights=True),
         keras.callbacks.ModelCheckpoint(args.best_model_path, monitor="val_loss", save_best_only=True),
@@ -1224,14 +1248,13 @@ def main():
 
     # 11c) Operating thresholds from BENIGN val windows only — test labels never
     # influence the threshold, so test precision/recall are honest.
-    benign_labels = {"Normal", "BENIGN", "0", ""}
     feats_va = make_window_features(df_va, tok_map, args.seq_len, args.step)
     feats_va["nll"] = nll_val
     val_scores = {
         "combo_score": combo_score(robust_window_z(feats_va, eva, win_baselines)),
         "entity_nll_z": entity_nll_z_from_stats(nll_val, eva, ent_stats_df, global_mean, global_std),
     }
-    val_benign = pd.Series(lva.astype(str)).isin(benign_labels).to_numpy()
+    val_benign = is_benign(lva.astype(str))
     if not val_benign.any() and args.alert_thresh is None:
         raise RuntimeError("validation split has no benign windows to calibrate the alert threshold on; "
                            "use a split with benign validation data or pass --alert_thresh")
@@ -1256,7 +1279,9 @@ def main():
                         "target_fpr": args.target_fpr})
     det_metrics["frozen_operating_point"]["calibration_population"] = {
         "split": "validation", "benign_windows": int(val_benign.sum()),
-        "target_fpr": float(args.target_fpr), "labels_used_for_threshold": False,
+        "target_fpr": float(args.target_fpr),
+        # Benign labels select the calibration rows; attack labels never touch the threshold.
+        "labels_used_for_threshold": True, "attack_labels_used_for_threshold": False,
     }
     metrics_summary["detection"] = det_metrics
     metrics_summary["detection_by_label"] = detection_metrics_by_label(
@@ -1269,7 +1294,7 @@ def main():
     # 11d) Suppression policy: chosen on validation only, frozen, then
     # evaluated once on test. Test labels never influence the shipped policy.
     val_frame = pd.DataFrame({
-        "entity_id": eva.astype(str), "timestamp": pd.to_datetime(tva, utc=True),
+        "entity_id": eva.astype(str), "timestamp": pd.to_datetime(tva, utc=True, unit="ns"),
         "Label": lva.astype(str), args.alert_score: val_scores[args.alert_score],
         "dst_parsed": [parse_dst_from_token(vocab[i - 2]) if 2 <= i < len(vocab) + 2 else "" for i in yva],
     })
