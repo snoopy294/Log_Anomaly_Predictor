@@ -29,7 +29,6 @@ import pandas as pd
 import tensorflow as tf
 from tensorflow import keras
 from tensorflow.keras import layers
-from tensorflow.keras.utils import register_keras_serializable
 import subprocess
 import platform
 import sys
@@ -984,8 +983,6 @@ def main():
 
     df = load_and_adapt_events(train_csv_to_use, fmt=train_fmt_to_use)
 
-    if args.split_mode == "entity":
-        df = filter_entities(df, args.min_events_per_entity)
 
     # 1b) Optional external test dataset
     df_external_test = None

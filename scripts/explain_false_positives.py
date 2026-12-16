@@ -19,7 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmark import write_run_manifest
 from benchmark_metrics import is_benign
 from datasets import cicids_day_split
-from detector_bundle import DetectorRuntime, load_detector_bundle, score_events_batched
+from detector_bundle import DetectorRuntime, load_detector_bundle
+from research import raw_scores
 from new import calibrate_threshold, load_and_adapt_events
 
 
@@ -99,7 +100,7 @@ def main():
     bundle, model = load_detector_bundle(args.bundle)
     stream = pd.concat([development, test], ignore_index=True)
     stream["event_row_id"] = np.arange(len(stream))
-    scored = score_events_batched(stream, DetectorRuntime(bundle, model))
+    scored = raw_scores(stream, DetectorRuntime(bundle, model))
     known = set(map(str, bundle["window_baselines"]["entity_median"]))
     result = explain(scored, known, development_day="2017-07-04", target_fpr=args.target_fpr)
     result["bundle_seed"] = bundle.get("dataset", {}).get("seed")

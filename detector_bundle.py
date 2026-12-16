@@ -135,6 +135,10 @@ def load_detector_bundle(path: str | Path, *, load_model: bool = True) -> tuple[
     if bundle_event_schema(data) not in SUPPORTED_EVENT_SCHEMAS:
         raise RuntimeError(f"bundle expects event schema {bundle_event_schema(data)!r}; this "
                            f"server implements {sorted(SUPPORTED_EVENT_SCHEMAS)}")
+    if data["score_definition"].get("variant") == "behavior":
+        if "nll" in data["window_baselines"]["features"] or data.get("model_file"):
+            raise RuntimeError("invalid behavior bundle")
+        return data, None
     model_path = root / data["model_file"]
     if _file_hash(model_path) != data["hashes"].get("model_sha256"):
         raise RuntimeError("detector bundle model hash mismatch")
@@ -188,7 +192,12 @@ class DetectorRuntime:
 
     def __init__(self, bundle: dict, model: Any, *,
                  ablations: dict[str, tuple[str, ...]] | None = None,
-                 max_entities: int | None = None):
+                 max_entities: int | None = None, checkpoint=None):
+        self.behavior = bundle["score_definition"].get("variant") == "behavior"
+        self.store = None
+        if checkpoint:
+            from checkpoints import Checkpoints
+            self.store = Checkpoints(checkpoint, _canonical_hash(bundle))
         if max_entities is not None and max_entities < 1:
             raise ValueError("max_entities must be >= 1")
         self.bundle, self.model = bundle, model
@@ -448,7 +457,8 @@ class DetectorRuntime:
         seq_len = self.seq_len
         state = self._checkout(entity)
         try:
-            with state.lock:
+            from contextlib import nullcontext
+            with state.lock, (self.store.transaction(entity, state, update) if self.store else nullcontext()):
                 context = state.buffer[-seq_len:]
                 result = None
                 if len(context) == seq_len:
@@ -469,6 +479,8 @@ class DetectorRuntime:
                     state.events_seen += 1
                     state.first_seen = ts if state.first_seen is None else min(state.first_seen, ts)
                     state.last_seen = ts if state.last_seen is None else max(state.last_seen, ts)
+                if self.store and result and result["is_anomaly"]:
+                    result["stable_id"] = self.store.alert_id(entity, state.events_seen)
                 if on_result is not None:
                     on_result(event, result, len(context))
                 return result
@@ -482,7 +494,9 @@ class DetectorRuntime:
         need_ids = details or precomputed_nll is None
         target_id = self.token_id(event) if need_ids else None
         context_ids = [self.token_id(e) for e in context] if need_ids else None
-        if precomputed_nll is not None:
+        if self.behavior:
+            nll = 0.0  # ignored by the feature subset
+        elif precomputed_nll is not None:
             nll = precomputed_nll
         else:
             x = np.asarray([context_ids], dtype=np.int32)
@@ -522,7 +536,7 @@ class DetectorRuntime:
         blocked = bool(allowlisted or duplicate)
         is_anomaly = bool(raw_crossing and not blocked)
         result = {"entity_id": entity, "timestamp": timestamp, "score": score,
-                  "threshold": threshold, "nll": nll, "nll_z": nll_z,
+                  "threshold": threshold, "nll": None if self.behavior else nll, "nll_z": None if self.behavior else nll_z,
                   "top_contributing_feature": top_feature,
                   "is_anomaly": is_anomaly, "raw_crossing": raw_crossing,
                   "suppressed": bool(raw_crossing and blocked), "model_version": self.bundle["model_version"],
@@ -566,7 +580,7 @@ def score_events_batched(events: pd.DataFrame, runtime: DetectorRuntime, batch_s
     # need not be unique.
     events = events.reset_index(drop=True)
     layout = runtime._offline_layout(events)
-    nll_by_index = runtime.compute_nll_batch(events, batch_size=batch_size, layout=layout)
+    nll_by_index = {} if runtime.behavior else runtime.compute_nll_batch(events, batch_size=batch_size, layout=layout)
     feature_rows, feature_values = runtime.compute_window_features_batch(events, layout=layout)
     names = runtime.WINDOW_FEATURES
     features_by_index = {index: dict(zip(names, values))

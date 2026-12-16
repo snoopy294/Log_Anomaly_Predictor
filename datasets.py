@@ -116,8 +116,13 @@ def adapt_unsw_nb15(df: pd.DataFrame, *, drop_malformed: bool = True,
     else:
         event_type = proto + ":" + dsport
 
+    # Legacy extracts may omit Ltime. Full-release evaluation requires it.
+    end = (pd.to_datetime(pd.to_numeric(source["Ltime"], errors="coerce"), unit="s", utc=True)
+           if "Ltime" in source else timestamp)
     out = pd.DataFrame({
-        "timestamp": timestamp,
+        "flow_id": np.arange(len(source)),
+        "start_time": timestamp, "end_time": end, "available_at": end,
+        "resolution_s": 1, "timestamp": end,
         "entity_id": source["dstip"].astype("string").str.strip(),
         "dst_id": source["srcip"].astype("string").str.strip(),
         "event_type": event_type,
@@ -130,7 +135,7 @@ def adapt_unsw_nb15(df: pd.DataFrame, *, drop_malformed: bool = True,
                       "the numeric label decides attack membership", stacklevel=2)
     # The full release spells one family two ways; count it once in macro recall.
     out["Label"] = out["Label"].replace({"Backdoors": "Backdoor"})
-    malformed = (out["timestamp"].isna() | out["entity_id"].isna() |
+    malformed = (timestamp.isna() | (end < timestamp) | out["timestamp"].isna() | out["entity_id"].isna() |
                  out["dst_id"].isna() | proto.isna() | dsport.isna() |
                  out["bytes"].isna())
     if malformed.any() and not drop_malformed:

@@ -13,16 +13,16 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmark_metrics import diagnostic_metrics, frozen_operating_point, per_attack_metrics
 from datasets import adapt_unsw_nb15, sha256_file
-from detector_bundle import DetectorRuntime, load_detector_bundle, score_events_batched
+from detector_bundle import DetectorRuntime, load_detector_bundle
+from research import raw_scores
 
 UNK_TOKEN_ID = 1
 
 
 def run_zero_shot(events: pd.DataFrame, bundle: dict, model) -> tuple[pd.DataFrame, dict]:
     runtime = DetectorRuntime(bundle, model)
-    token_ids = np.fromiter((runtime.token_id(e) for e in events.to_dict("records")),
-                            dtype=np.int64, count=len(events))
-    scored = score_events_batched(events, runtime)
+    token_ids = runtime._offline_layout(events)["tokens"]
+    scored = raw_scores(events, runtime)
     threshold = float(bundle["threshold"])
     per_attack = per_attack_metrics(scored["Label"], scored["score"], threshold)
     metrics = {
@@ -50,7 +50,9 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=False)
 
-    events = adapt_unsw_nb15(pd.read_csv(args.csv, low_memory=False), event_type_scheme="cicids")
+    fields = ["Stime", "Ltime", "srcip", "dstip", "dsport", "proto", "sbytes", "dbytes",
+              "attack_cat", "Label"]
+    events = adapt_unsw_nb15(pd.read_csv(args.csv, usecols=fields, low_memory=False), event_type_scheme="cicids")
     bundle, model = load_detector_bundle(args.bundle)
     scored, metrics = run_zero_shot(events, bundle, model)
     manifest = {"created_utc": datetime.now(timezone.utc).isoformat(),

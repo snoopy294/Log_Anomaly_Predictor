@@ -643,7 +643,7 @@
                 load();
             }, [target.alertId, target.entityId]);
 
-            const tokens = data ? (data.kind === 'alert' ? data.token_saliency.tokens : data.tokens) : [];
+            const tokens = data ? (data.kind === 'alert' ? (data.token_saliency?.tokens || []) : data.tokens) : [];
             const maxImportance = Math.max(1e-12, ...tokens.map(t => t.importance));
 
             return (
@@ -676,9 +676,9 @@
                                         <Bar dataKey="abs_robust_z" fill="#ff007a" isAnimationActive={false} />
                                     </BarChart>
                                 </ResponsiveContainer>
-                                <h3 style={{ margin: '25px 0 5px' }}>Context influence on the nll feature</h3>
+                                {data.token_saliency && <><h3 style={{ margin: '25px 0 5px' }}>Context influence on the nll feature</h3>
                                 <p className="subtitle" style={{ marginBottom: 10 }}>{data.token_saliency.explains} ({data.token_saliency.method})</p>
-                                <TokenCloud tokens={tokens} maxImportance={maxImportance} />
+                                <TokenCloud tokens={tokens} maxImportance={maxImportance} /></>}
                             </div>
                         ) : (
                             <div>

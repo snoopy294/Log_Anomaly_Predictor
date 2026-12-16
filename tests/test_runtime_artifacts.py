@@ -35,6 +35,9 @@ def test_released_bundle_loads_and_scores_in_installed_runtime():
     assert all(r is None for r in results[:-1])
     final = results[-1]
     assert np.isfinite(final["score"]) and final["threshold"] == pytest.approx(meta["threshold"])
+    if meta["hashes"]["model_sha256"] == "47af7d1f7621d813146890061407e2978aaaf067bd3f5b3e0b7f9e33536e0a33":
+        assert final["score"] == pytest.approx(7.70730666, abs=1e-4)
+        assert final["nll"] == pytest.approx(10.80733681, abs=1e-4)
 
 
 def _tiny_bundle(tmp_path):

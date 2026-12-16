@@ -20,7 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmark import write_run_manifest
 from benchmark_metrics import frozen_operating_point, is_benign, per_attack_metrics
 from datasets import cicids_day_split
-from detector_bundle import DetectorRuntime, load_detector_bundle, score_events_batched
+from detector_bundle import DetectorRuntime, load_detector_bundle
+from research import raw_scores
 from new import calibrate_threshold, load_and_adapt_events
 
 VARIANTS = {"combo_score": "score",
@@ -33,7 +34,7 @@ def run_ablation(development: pd.DataFrame, test: pd.DataFrame, bundle: dict, mo
     stream = pd.concat([development, test], ignore_index=True)
     stream["event_row_id"] = np.arange(len(stream))
     runtime = DetectorRuntime(bundle, model, ablations={"without_nll": ("nll",)})
-    scored = score_events_batched(stream, runtime)
+    scored = raw_scores(stream, runtime)
     on_test = scored["event_row_id"].to_numpy() >= len(development)
     dev, tst = scored.loc[~on_test], scored.loc[on_test]
     dev_benign = is_benign(dev["Label"])

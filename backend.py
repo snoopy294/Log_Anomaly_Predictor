@@ -126,7 +126,9 @@ class ServingState:
                 return None
             self.events_scored += 1
             bucket["scored"] += 1
-            bucket["nll_sum"] += float(result["nll"])
+            if result["nll"] is not None:
+                bucket["nll_sum"] += float(result["nll"])
+                bucket["nll_count"] = bucket.get("nll_count", 0) + 1
             if result.get("batch_one_latency_ms") is not None:
                 self.latency_ms.append(float(result["batch_one_latency_ms"]))
             if result.get("suppressed"):
@@ -135,7 +137,7 @@ class ServingState:
                 return None
             self.anomalies_flagged += 1
             bucket["anomalies"] += 1
-            alert_id = self.next_alert_id
+            alert_id = result.get("stable_id", self.next_alert_id)
             self.next_alert_id += 1
             self.alerts[alert_id] = {
                 "id": alert_id,
@@ -145,8 +147,8 @@ class ServingState:
                 "received_at": received_at.isoformat(),
                 "score": float(result["score"]),
                 "threshold": float(result["threshold"]),
-                "nll": float(result["nll"]),
-                "nll_z": float(result["nll_z"]),
+                "nll": result["nll"],
+                "nll_z": result["nll_z"],
                 "top_contributing_feature": result["top_contributing_feature"],
                 "score_variant": result.get("score_variant"),
                 "feature_contributions": result.get("feature_contributions"),
@@ -178,7 +180,7 @@ class ServingState:
                     "events": int(b["events"]),
                     "scored": int(b["scored"]),
                     "anomalies": int(b["anomalies"]),
-                    "mean_nll": (b["nll_sum"] / b["scored"]) if b["scored"] else None,
+                    "mean_nll": (b["nll_sum"] / b["nll_count"]) if b.get("nll_count") else None,
                 })
             return out
 
@@ -216,7 +218,8 @@ def load_model_and_config():
     except Exception as e:
         raise RuntimeError(f"detector bundle failed validation: {e}") from e
     MODEL_META, MODEL = meta, model
-    DETECTOR_RUNTIME = DetectorRuntime(MODEL_META, MODEL, max_entities=CONFIG["max_entities"])
+    DETECTOR_RUNTIME = DetectorRuntime(MODEL_META, MODEL, max_entities=CONFIG["max_entities"],
+                                       checkpoint=os.getenv("DETECTOR_CHECKPOINT"))
     VOCAB = MODEL_META["vocabulary"]
     CONFIG["alert_threshold"] = float(MODEL_META["threshold"])
     reset_serving_state()
@@ -277,7 +280,7 @@ def _public_result(result: dict) -> dict:
 def health_check():
     return jsonify({
         "status": "healthy",
-        "model_loaded": MODEL is not None,
+        "model_loaded": DETECTOR_RUNTIME is not None,
         "model_version": MODEL_META.get("model_version") if MODEL_META else None,
         "warm_up_state": ("warm" if DETECTOR_RUNTIME and DETECTOR_RUNTIME.warmed_up else "cold"),
         "batch_one_latency_ms": DETECTOR_RUNTIME.last_latency_ms if DETECTOR_RUNTIME else None,
@@ -353,7 +356,7 @@ def get_stats():
         "warmUpState": "warm" if DETECTOR_RUNTIME and DETECTOR_RUNTIME.warmed_up else "cold",
         "batchOneLatencyMs": DETECTOR_RUNTIME.last_latency_ms if DETECTOR_RUNTIME else None,
         "maxEntities": CONFIG["max_entities"],
-        "modelLoaded": MODEL is not None,
+        "modelLoaded": DETECTOR_RUNTIME is not None,
         "timestamp": now.isoformat(),
     })
 
@@ -495,7 +498,7 @@ def explain_anomaly():
     data = _json_body()
     if data is None or ("alert_id" not in data and not data.get("entity_id")):
         return jsonify({"error": "alert_id or entity_id is required"}), 400
-    if MODEL is None or MODEL_META is None:
+    if MODEL_META is None or (MODEL is None and "alert_id" not in data):
         return jsonify({"error": "Model not loaded"}), 503
 
     if "alert_id" in data:
@@ -509,8 +512,8 @@ def explain_anomaly():
             ({"feature": name, **values} for name, values in (alert["feature_contributions"] or {}).items()),
             key=lambda row: row["abs_robust_z"], reverse=True)
         context = alert["context_token_ids"]
-        saliency = get_important_events(MODEL, np.asarray([context], dtype=np.int32),
-                                        target_id=alert["target_token_id"])
+        saliency = (get_important_events(MODEL, np.asarray([context], dtype=np.int32),
+                                         target_id=alert["target_token_id"]) if MODEL is not None else None)
         return jsonify({
             "kind": "alert",
             "alert_id": alert_id,
@@ -524,7 +527,7 @@ def explain_anomaly():
             "feature_contributions": contributions,
             "observed_event": {"token_id": alert["target_token_id"],
                                "token_str": token_name(alert["target_token_id"]), **alert["event"]},
-            "token_saliency": {
+            "token_saliency": None if saliency is None else {
                 "explains": "the nll feature: how much each context event moved the model's "
                             "surprise at the observed event",
                 "method": "L1 norm of d nll(observed) / d token embedding",
@@ -562,7 +565,7 @@ def get_model_info():
     if MODEL_META is None:
         return jsonify({"error": "Model not loaded"}), 404
     return jsonify({
-        "model_loaded": MODEL is not None,
+        "model_loaded": DETECTOR_RUNTIME is not None,
         "model_version": MODEL_META.get("model_version"),
         "vocab_size": len(MODEL_META["vocabulary"]) + 2,
         "seq_len": MODEL_META.get("seq_len"),

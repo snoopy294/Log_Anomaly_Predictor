@@ -3,6 +3,7 @@ name: tests
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
 
 jobs:
@@ -14,5 +15,7 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.lock
+      - run: python scripts/release_probe.py
+      - run: test -s models/detector_bundle/model.keras
       - run: python -m pytest tests -q

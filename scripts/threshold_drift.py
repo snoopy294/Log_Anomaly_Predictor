@@ -23,7 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmark import write_run_manifest
 from benchmark_metrics import attack_family_recalls, frozen_operating_point, is_benign
 from datasets import cicids_day_split
-from detector_bundle import DetectorRuntime, load_detector_bundle, score_events_batched
+from detector_bundle import DetectorRuntime, load_detector_bundle
+from research import raw_scores
 from new import calibrate_threshold, load_and_adapt_events
 
 SCORES = {"combo_score": "score", "combo_without_nll": "score_without_nll"}
@@ -95,7 +96,7 @@ def main():
     stream = pd.concat([development, test], ignore_index=True)
     stream["event_row_id"] = np.arange(len(stream))
     runtime = DetectorRuntime(bundle, model, ablations={"without_nll": ("nll",)})
-    scored = score_events_batched(stream, runtime).sort_values("event_row_id", kind="stable")
+    scored = raw_scores(stream, runtime).sort_values("event_row_id", kind="stable")
     result = evaluate_days(scored, development_day="2017-07-04", target_fpr=args.target_fpr)
     result["bundle_seed"] = bundle.get("dataset", {}).get("seed")
     result["bundle_hashes"] = bundle["hashes"]
