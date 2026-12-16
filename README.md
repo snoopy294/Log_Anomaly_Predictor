@@ -59,7 +59,7 @@ row and label counts, exact temporal boundaries, configuration, seed, and enviro
 | Distinction | Meaning here |
 |---|---|
 | **Three-seed primary benchmark vs five-seed ablation** | The results table below is `new.py`'s benchmark, retrained on seeds 42–44. The Transformer ablation in `RESEARCH_FINDINGS.md` scores seeds 42–46 with a different script. They are different experiments, so their numbers are not interchangeable |
-| **Fresh vs carried context** | The detector needs 16 earlier events per host before it scores. *Fresh* (primary benchmark, `evaluate_behavior.py`, UNSW): test is sequenced on its own, so each host warms up again on July 5 and 1,725,664 test rows are scored. *Carried* (NLL and Transformer ablations): July 4 history carries into test, so 1,762,758 are scored. The extra 37,094 rows are all benign, verified by event ID, and shared rows score identically. So recall is unaffected, but test FPR is about 0.07 points lower under carried. Compare numbers only within one context. Carried is the canonical policy for new comparisons (protocol Amendment 1) |
+| **Fresh vs carried context** | The detector needs 16 earlier events per host before it scores. *Fresh* (primary benchmark, `evaluate_behavior.py`, UNSW): test is sequenced on its own, so each host warms up again on July 5 and 1,725,664 test rows are scored. *Carried* (NLL and Transformer ablations): July 4 history carries into test, so 1,762,758 are scored. The extra 37,094 rows are all benign, verified by event ID. On the shared rows, behavioral scores match exactly on all 1,725,664; Transformer (full `combo_score`) scores were checked on a 40-host sample and agree within 1.5e-7 (float32 rounding), not verified row by row. So recall is unaffected, but test FPR is about 0.07 points lower under carried. Compare numbers only within one context. Carried is the canonical policy for new comparisons (protocol Amendment 1) |
 | **Frozen vs matched FPR** | *Frozen*: threshold set on July 4 benign traffic and applied unchanged. Its observed test FPR (about 3.5%) is what a deployment would see. *Matched*: threshold chosen on test benign rows so every score runs at exactly the same FPR. It is a ranking diagnostic that peeks at test labels and never selects anything |
 | **Behavior-only vs Transformer scoring** | `combo_score` = mean robust z of 7 behavioral window features **plus** the Transformer's NLL. Behavior-only drops the NLL term and skips the model call. The 7 shared features score identically |
 | **Exploratory vs confirmatory** | Every number in this repository is exploratory. CICIDS July 5–7 and UNSW labels have already been examined. Confirmatory means one run on a period frozen before its labels are opened, and none exists yet |
@@ -267,8 +267,10 @@ python backend.py                               # or: make serve; open the Dashb
 
 Verified for this release without a browser: the server process serves the dashboard page (HTTP 200)
 and every API it calls, and `demo_ingest.py` raises and explains alerts over real HTTP. The
-dashboard's rendering and charts have **not** been checked in a real browser (no browser tooling
-was available).
+dashboard has **not** been checked in a real browser: no browser automation tooling was available.
+**Outstanding check:** open `http://localhost:5000` while `demo_ingest.py --url` runs and confirm
+(1) the page renders without console errors, (2) the charts update as events arrive, (3) alerts
+appear in the alert list, and (4) an alert's explanation displays its feature breakdown.
 
 `requirements.txt` pins TensorFlow 2.21.0 / Keras 3.15.1, the versions the released
 `model.keras` was saved with. Keras reads archives from its own or older versions only, so the
