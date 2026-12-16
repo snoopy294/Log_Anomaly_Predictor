@@ -30,7 +30,8 @@ def windows(events, runtime):
     return pd.DataFrame(values, index=ids, columns=runtime.WINDOW_FEATURES)
 
 
-def raw_scores(events, runtime):
+def raw_scores(events, runtime, *, with_features=False):
+    """with_features adds the raw window features and each feature's robust z as columns."""
     if not events.index.is_unique:
         raise ValueError("unique row keys required")
     layout = runtime._offline_layout(events)
@@ -59,6 +60,10 @@ def raw_scores(events, runtime):
     out["score"] = z.mean(axis=1)
     out["top_contributing_feature"] = np.asarray(names)[z.argmax(axis=1)]
     out["score_without_nll"] = z[:, [k != "nll" for k in names]].mean(axis=1)
+    if with_features:
+        for i, name in enumerate(names):
+            out["z_" + name] = z[:, i]
+            out["raw_" + name] = features[name].to_numpy()
     return out.reindex(events.index.intersection(out.index, sort=False)).sort_values("timestamp", kind="stable")
 
 
