@@ -265,12 +265,15 @@ python backend.py                               # or: make serve; open the Dashb
 5. Walk through the results table, the "How to read the numbers" table, and `RESEARCH_FINDINGS.md`
    §1 (Transformer ablation) for the main finding: the simpler score wins on this data.
 
-Verified for this release without a browser: the server process serves the dashboard page (HTTP 200)
-and every API it calls, and `demo_ingest.py` raises and explains alerts over real HTTP. The
-dashboard has **not** been checked in a real browser: no browser automation tooling was available.
-**Outstanding check:** open `http://localhost:5000` while `demo_ingest.py --url` runs and confirm
-(1) the page renders without console errors, (2) the charts update as events arrive, (3) alerts
-appear in the alert list, and (4) an alert's explanation displays its feature breakdown.
+Verified in a real browser (Playwright 1.66 driving headless Chrome, 2026-12-16) against
+`python backend.py` with the released bundle, while `demo_ingest.py --url ... --pattern scan` ran:
+(1) the page renders and shows "Connected" with no console or page errors and no failed requests
+(the only 404 is the browser's automatic `/favicon.ico` request, since the page has no favicon);
+(2) on its 5-second poll the "Events per hour" chart and the stat cards update (Events Ingested
+0 → 80, Alerts Raised 31); (3) alerts appear in the alert table, which shows the latest 15;
+(4) **Explain** opens the alert's dialog with 8 feature bars (`tok_top_share` largest) and the
+16-event context view, and the dialog closes cleanly. This was a one-off manual check. Playwright is
+not a project dependency, and the check does not run in CI.
 
 `requirements.txt` pins TensorFlow 2.21.0 / Keras 3.15.1, the versions the released
 `model.keras` was saved with. Keras reads archives from its own or older versions only, so the
