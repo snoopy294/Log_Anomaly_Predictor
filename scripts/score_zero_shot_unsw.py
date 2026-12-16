@@ -28,6 +28,8 @@ def run_zero_shot(events: pd.DataFrame, bundle: dict, model) -> tuple[pd.DataFra
     metrics = {
         "experiment": "UNSW-NB15 zero-shot from frozen CICIDS bundle",
         "tuning_on_unsw": False,
+        # No UNSW history precedes the scored stream: every entity warms up inside it.
+        "context_policy": "fresh",
         "event_type_scheme": "cicids",
         "token_unk_rate": float((token_ids == UNK_TOKEN_ID).mean()) if len(token_ids) else 0.0,
         "frozen_operating_point": frozen_operating_point(

@@ -1273,7 +1273,9 @@ def main():
     ev = scores_all[scores_all["split"] == eval_split_name]
     det_metrics = detection_metrics(ev, score_col=args.alert_score, alert_z_thresh=thresholds[args.alert_score])
     det_metrics.update({"eval_split": eval_split_name, "threshold_source": thresh_source,
-                        "target_fpr": args.target_fpr})
+                        "target_fpr": args.target_fpr,
+                        # Each split is sequenced on its own: entities restart warm-up at test start.
+                        "context_policy": "fresh"})
     det_metrics["frozen_operating_point"]["calibration_population"] = {
         "split": "validation", "benign_windows": int(val_benign.sum()),
         "target_fpr": float(args.target_fpr),

@@ -7,6 +7,7 @@
         43,
         44
       ],
+      "context_policy": "fresh",
       "aggregate": {
         "recall": {
           "mean": 0.9309288393101728,
@@ -114,6 +115,8 @@
       "runs": [
         {
           "seed": 42,
+          "context_policy": "fresh",
+          "scored_test_rows": 1725664,
           "frozen_operating_point": {
             "threshold": 4.312528426398183,
             "calibration_population": {
@@ -192,6 +195,8 @@
         },
         {
           "seed": 43,
+          "context_policy": "fresh",
+          "scored_test_rows": 1725664,
           "frozen_operating_point": {
             "threshold": 4.287449755632522,
             "calibration_population": {
@@ -270,6 +275,8 @@
         },
         {
           "seed": 44,
+          "context_policy": "fresh",
+          "scored_test_rows": 1725664,
           "frozen_operating_point": {
             "threshold": 4.30770013934508,
             "calibration_population": {
@@ -352,6 +359,7 @@
       "seeds": [
         "frozen"
       ],
+      "context_policy": "fresh",
       "aggregate": {
         "recall": {
           "mean": 0.0028867173632779655,
@@ -437,6 +445,8 @@
       "runs": [
         {
           "seed": "frozen",
+          "context_policy": "fresh",
+          "scored_test_rows": null,
           "frozen_operating_point": {
             "threshold": 4.312528426398183,
             "calibration_population": {
@@ -535,6 +545,8 @@
   "ablation": {
     "artifact": "outputs/runs/rebaseline/ablation/seed-42/ablation.json",
     "bundle_seed": 42,
+    "context_policy": "carried",
+    "test_rows": 1762758,
     "variants": {
       "combo_score": {
         "recall": 0.9415890003058747,

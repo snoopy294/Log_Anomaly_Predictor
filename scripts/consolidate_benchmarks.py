@@ -31,7 +31,14 @@ def load_run(filename: str) -> dict:
     by_label = raw.get("detection_by_label") or raw.get("per_attack") or {}
     recalls = [float(v["recall"]) for v in by_label.values()]
     p95 = raw.get("inference_benchmark", {}).get("batch_one_ms", {}).get("p95")
+    # new.py sequences each split on its own (fresh context); older metrics
+    # files predate the label but were produced the same way.
+    detection = raw.get("detection", {})
+    context = detection.get("context_policy") or raw.get("context_policy") or \
+        ("fresh" if detection or "tuning_on_unsw" in raw else None)
     return {"seed": raw.get("run_manifest", {}).get("seed", raw.get("seed", "frozen")),
+            "context_policy": context,
+            "scored_test_rows": detection.get("n_total"),
             "frozen_operating_point": point,
             "macro_attack_family_recall": float(np.mean(recalls)) if recalls else None,
             "per_family": {family: {"sample_count": int(v["sample_count"]), "recall": float(v["recall"])}
@@ -57,7 +64,10 @@ def aggregate_runs(name: str, runs: list[dict]) -> dict:
     per_family = {family: {**_mean_std(entry["recalls"]), "n_runs": len(entry["recalls"]),
                            "sample_count": entry["sample_count"]}
                   for family, entry in families.items()}
-    return {"seeds": [run["seed"] for run in runs], "aggregate": aggregate,
+    contexts = {run.get("context_policy") for run in runs}
+    if len(contexts) > 1:
+        raise ValueError(f"{name} mixes context policies {sorted(map(str, contexts))}")
+    return {"seeds": [run["seed"] for run in runs], "context_policy": contexts.pop(), "aggregate": aggregate,
             "per_family": per_family, "runs": runs}
 
 
@@ -79,7 +89,10 @@ def summarize_ablation(path: str) -> dict:
         variants[name] = {**{key: float(point[key]) for key in ("recall", "precision", "f1",
                                                                 "observed_test_fpr")},
                           "macro_attack_family_recall": float(variant["macro_attack_family_recall"])}
-    return {"artifact": str(path), "bundle_seed": raw.get("bundle_seed"), "variants": variants}
+    # scripts/ablate_nll.py has always scored July 4-7 as one stream (carried context).
+    return {"artifact": str(path), "bundle_seed": raw.get("bundle_seed"),
+            "context_policy": raw.get("context_policy", "carried"),
+            "test_rows": raw.get("test_rows"), "variants": variants}
 
 
 def _drift_policy(entry: dict) -> dict:
