@@ -2,7 +2,7 @@ name: tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, "audit/**"]
     tags: ["v*"]
   pull_request:
 
@@ -16,6 +16,39 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.lock
-      - run: python scripts/release_probe.py
+      - run: python -m pytest tests -q -rs
+
+  # The released model is a GitHub release asset, not a checked-in file. This job
+  # installs it through the digest-verified probe and runs the real-artifact test
+  # with skipping turned into failure, so a green run means the release really
+  # loaded and scored.
+  released-artifact:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install the locked dependency set
+        run: pip install -r requirements.lock && pip check
+      - name: Download and verify v1.0.0 model.keras (SHA-256 pinned)
+        run: python scripts/release_probe.py
       - run: test -s models/detector_bundle/model.keras
-      - run: python -m pytest tests -q
+      - name: Real-model test (missing model fails, never skips)
+        env:
+          REQUIRE_RELEASED_MODEL: "1"
+        run: >
+          python -m pytest -rs -p no:cacheprovider
+          "tests/test_runtime_artifacts.py::test_released_bundle_loads_and_scores_in_installed_runtime"
+          "tests/test_runtime_artifacts.py::test_installed_keras_matches_the_pin"
+          --junitxml=artifact.xml
+      - name: Assert nothing was skipped
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          suite = ET.parse("artifact.xml").getroot().find("testsuite")
+          counts = {k: int(suite.get(k)) for k in ("tests", "skipped", "failures", "errors")}
+          print(counts)
+          assert counts["tests"] == 2 and counts["skipped"] == 0, counts
+          PY
