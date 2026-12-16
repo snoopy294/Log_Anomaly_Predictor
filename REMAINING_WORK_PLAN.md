@@ -1,107 +1,154 @@
 # Remaining work plan
 
 Follow-up to the technical review of `5ce779c8`. Commit `eb3d86ac` fixed the verified code
-defects: D1–D5, R1, R5 and the code part of R4. This plan covers what remains. Nothing here
-is scheduled yet.
+defects: D1–D5, R1, R5 and the code part of R4. `f436174e` added the follow-up tooling and
+`362ec558` re-baselined every published result. This plan covers what remains.
+
+Ground rules for everything below:
+
+- Keep the chronological CICIDS split (train July 3, calibrate and select July 4, test
+  July 5–7) and every existing leakage protection.
+- **Every CICIDS July 5–7 result is exploratory.** Those labels have been looked at many
+  times. Only Phase E, on untouched data, produces confirmatory results.
+- No threshold, feature or model choice uses target test labels. That includes UNSW labels.
+- The Transformer is not dropped on the strength of one favourable ablation. Phase D settles
+  it with the criteria in `EVALUATION_PROTOCOL.md`, written before the confirmatory run.
+- Alert suppression stays off until attack-level retention is evaluated (Phase H).
+- Do not push, publish a release, or overwrite the released v1.0.0 model without asking.
 
 ## Status
 
-| Finding | State | Why it remains |
+| Finding | State | Notes |
 |---|---|---|
 | D1–D5, R1, R4 (code), R5 | Fixed in `eb3d86ac` | — |
-| Published results | **Stale** | `metrics_summary.json`, `benchmark_summary.json`, the README suppression figures and multiscale candidate screening predate the timestamp fix. |
-| M1 event order and availability | Open | Minute-resolution timestamps leave order ambiguous. UNSW attaches bytes at flow start. |
-| M2 transfer to a new site | Open | Frozen CICIDS → UNSW: 0.56% recall, 6.36% false-positive rate. |
-| M3 test set consulted in earlier decisions | Open | Needs a fresh untouched evaluation period. |
-| M4 coverage and denominators | Open | Warm-up excludes 126,922 test flows, and there is no ledger accounting for every row. |
-| M5 NLL feature adds cost and hurts the ablation | Open | No deployable behavior-only bundle exists. |
-| R2 dependencies and release provenance | Open | Dependencies aren't locked, and CI never loads the real model. |
-| R3 process-local state | Open | A restart loses state, and multiple workers would split it. |
-| E1 positional embeddings not trainable | Deferred | Decide after M5 settles whether the Transformer stays. |
-| Small items | Open | Unused import in `new.py`. `entity` split mode chooses hosts using full history. Dashboard not yet checked in a browser with the pinned scripts. |
-
-## Progress (Dec 15)
-
-- **A. Re-baseline: done except the browser check.** `make rebaseline` retrains seeds 42–44 and
-  regenerates every published result, `outputs/benchmark_summary.json` and the README tables, in
-  about 1 hour on a GPU. README prose updated; suppression caveat replaced with rerun figures.
-  The dashboard browser check is still open.
-- **B, C, D: code written and run once (exploratory, seed 42).** `research.py` and
-  `scripts/evaluate_behavior.py` produce the coverage ledger, the tie-shuffle sensitivity report
-  and the behavior-only comparison (`outputs/runs/rebaseline/behavior/`). Behavior-only
-  matched or beat `combo_score` and was 16x faster. The pre-written budget criterion cannot
-  discriminate, though (attack prevalence 29% caps top-1% recall at 3.18%), so restate the
-  criterion before phase E. UNSW now replays by flow end time.
-- **G, H: code written, not yet exercised in CI or under load.** `requirements.lock`,
-  `scripts/release_probe.py` and the CI changes, plus `checkpoints.py` (SQLite state and
-  stable alert IDs).
+| Published results | Re-baselined in `362ec558` | `make rebaseline` regenerates them. The bundles differ from v1.0.0 because the R1 fix changed the training rows. |
+| M1 event order and availability | Code done, study open | UNSW replays by flow end. Tie shuffling moves a flow's score percentile by 13 points on average. See Phase C. |
+| M2 transfer to a new site | Open | Re-baselined zero-shot result: 0.29% recall at 4.83% FPR, ROC-AUC 0.74. See Phase F. |
+| M3 test set consulted in earlier decisions | Open | Needs untouched data. See Phase E. |
+| M4 coverage and denominators | Code done | Ledger in `research.coverage`. 126,922 test rows are still warming up. |
+| M5 NLL feature adds cost and hurts the ablation | Exploratory evidence only | One seed: behavior-only beats `combo_score` and is 16x faster. See Phase D. |
+| R2 dependencies and release provenance | Code done, not exercised | Lockfile, digest probe and CI job exist but have not run on a clean machine or in CI. |
+| R3 process-local state | Code done, not load-tested | `checkpoints.py`. Restart and chunk tests pass on synthetic data. |
+| E1 positional embeddings not trainable | Folded into Phase C | Checked as part of the positional-encoding question. |
+| Small items | Mostly done | Unused import and `entity` split fixed. The dashboard browser check is still open. |
 
 ## Phases
 
-### A. Re-baseline (do first)
-- Rerun seed-42 training, the 3-seed benchmarks, the NLL ablation, threshold drift, the
-  false-positive analysis and the suppression study on code from `eb3d86ac` or later.
-- Regenerate `outputs/` and the README tables, and remove the README suppression caveat.
-- Fix the unused import and check the dashboard in a browser.
-- **Effort:** 1–2 days, mostly compute.
-- **Done when:** every published number can be regenerated from current code with `make`.
-- **Note:** the R1 split fix changes the July 3 training population, so the retrained
-  bundle will differ from the released one. Record both.
+### A. Re-baseline: done
+`make rebaseline` retrains seeds 42–44 and regenerates every published number,
+`outputs/benchmark_summary.json` and the README tables, in about 1 hour on a GPU. Under WSL,
+activate the `tf` conda env first or TensorFlow silently uses the CPU. Remaining: the dashboard
+browser check, now under Phase H.
 
-### B. Coverage ledger (M4). Depends on A.
-- Mark every input row as scored, warming up, invalid or dropped.
-- Report each metric three ways: all rows, eligible rows and attack episodes.
-- **Effort:** 8–16 h.
-- **Done when:** every partition adds up per attack family and host role, and warm-up
-  exclusions appear in every report.
+### B. Coverage ledger (M4): done
+`research.coverage` marks every row as scored, warming up, invalid or dropped, and reports
+all-row, eligible-row and attack-episode metrics. Every later phase reports all three.
 
-### C. Event time (M1). Depends on B.
-- Store start, end and available-at times plus the raw flow ID and timestamp resolution.
-- Score UNSW by when the bytes were known.
-- Add a test that shuffles events sharing a timestamp and reports how much rankings move.
-- **Effort:** 12–24 h.
-- **Done when:** UNSW replays in export order, and a sensitivity report for tie order exists.
+### P. Evaluation protocol: next, a prerequisite for D and E
+The old criterion in `scripts/review_policy.md` (recall among the top 1% of flows) cannot
+tell scores apart. Attacks are 29% of test rows, so no score can exceed 3.18% recall in that
+budget. Replace it before any further comparison.
+- Write `EVALUATION_PROTOCOL.md`. It fixes the metrics, the matched-FPR procedure, the analyst
+  alert budgets, the statistics, and the Transformer retention rule.
+- Metrics: recall at FPR targets of 0.1%, 0.5%, 1%, 3% and 5%. Precision at fixed alerts per
+  day. PR-AUC, ROC-AUC, macro and per-family recall, scoring throughput, and peak memory.
+- Each FPR target is reported two ways:
+  - **frozen:** the threshold is set on July 4 benign traffic and applied unchanged. This is
+    what a deployment would see.
+  - **matched:** the threshold is set on the test benign rows so that every score runs at
+    exactly the same FPR. This compares ranking quality only, so it is diagnostic and never
+    used for selection.
+- Label every result exploratory or confirmatory.
+- **Done when:** the protocol is committed before Phase D's exploratory run and before Phase E.
 
-### D. Behavior-only scorer (M5, settles E1). Depends on A.
-- Add a bundle variant that skips the model call.
-- Check its features are identical to the current path's, minus NLL.
-- Compare it with the current score at the same analyst workload, and measure the runtime saved.
-- **Effort:** 10–18 h.
-- **Done when:** the Transformer is kept or dropped against criteria written down before
-  testing. If it is kept, do E1 (trainable positional embeddings, checked for a nonzero gradient).
+### C. Event order robustness (M1, E1). Depends on B.
+- Already done: UNSW start, end, available-at and `flow_id` fields, and the tie-shuffle report.
+- Compare four ordering strategies:
+  - **deterministic tie-break:** by `flow_id`, then by a hash
+  - **randomized ties:** at least 5 shuffles
+  - **timestamp aggregation:** treat each entity's same-second or same-minute flows as a single
+    multiset event
+  - **order-invariant scoring:** the behavior features only, with sequence position ignored
+- For each strategy, measure score stability (rank correlation and percentile shift across
+  shuffles) and detection metrics under the Phase P protocol.
+- Positional encoding: does the model rely on the arbitrary order of tied events?
+  - Compare NLL under tie shuffles against NLL under shuffles of untied events.
+  - Train one variant without positional embeddings.
+  - Check that `pos_emb` gets a nonzero gradient. This is E1.
+- **Done when:** a report gives the score and metric variance attributable to tie order for
+  each strategy, and a default strategy is chosen on July 4 data only.
 
-### E. Fresh evaluation (M3). Depends on B, C, D and new capture data.
-- Freeze input hashes, the candidate list, the policy and row populations before any results.
-- Evaluate once on a later, untouched period, and add a threshold-only transfer test.
-- **Effort:** 24–48 h plus data collection.
-- **Done when:** a timestamped manifest and one final evaluation exist, with test labels
-  unseen until then.
+### D. Transformer ablation (M5). Depends on P.
+- Configurations, all on the same rows:
+  1. **full:** `combo_score`, the 7 behavior features plus NLL
+  2. **without NLL:** the full pipeline with the NLL term removed (the model still runs)
+  3. **without Transformer:** the behavior-only bundle, with no model call
+  4. **Transformer only:** the per-entity NLL z-score
+  5. **standalone statistical baselines:** the multi-timescale robust z-score and an
+     isolation forest, both fitted on July 3 benign rows
+- 2 and 3 must give identical scores, because the Transformer reaches the score only through
+  NLL. Check that, and report their cost difference.
+- At least 5 seeds (42–46). Report mean ± SD, and seed-paired differences against "without
+  Transformer" with a t interval. Add a block bootstrap over test hours, because day-to-day
+  variation is larger than seed variation.
+- Exploratory on July 5–7. The keep/drop decision uses Phase E data and the rule in
+  `EVALUATION_PROTOCOL.md`. If the Transformer is kept, finish E1 (trainable positional
+  embeddings, with a nonzero gradient).
+- **Done when:** the exploratory 5-seed report exists and the confirmatory decision is
+  recorded after Phase E.
 
-### F. Site transfer (M2). Depends on E.
-- Compare three UNSW setups: frozen, threshold-only recalibration, and full local baseline refit.
-- Log how often the global fallback and the OTHER peer bucket are used.
-- **Effort:** 12–24 h.
-- **Done when:** the minimum local fitting a new site needs is measured.
+### E. Fresh evaluation (M3). Depends on P, C, D and new capture data.
+- Before seeing any results, freeze the input hashes, the candidate list, the protocol and the
+  row populations, and write a timestamped manifest.
+- Evaluate once on a later, untouched period. Include a threshold-only recalibration test.
+- **Done when:** the manifest and one final evaluation exist, with test labels unseen until then.
 
-### G. Release hygiene (R2). Can run alongside A.
-- Lock and audit the full tested dependency set.
-- Fetch `model.keras` from a release with a trusted digest.
-- Make the real-model test required in a release CI job.
-- **Effort:** 8–16 h.
-- **Done when:** a fresh install passes a fixed real-model probe in CI, and dependency
-  advisories have recorded decisions.
+### F. Cross-dataset generalization (M2). Depends on P. The diagnosis can start now.
+- Diagnose the zero-shot failure without UNSW labels wherever possible:
+  - feature compatibility, preprocessing and normalization
+  - categorical and port mappings and unseen values
+  - which entities fall back to global baselines, and how often the `OTHER` peer bucket is used
+  - score distributions, per feature, for CICIDS benign against UNSW
+- Find which features depend on the environment, for example per-entity baselines that do not
+  exist on a new network.
+- Run three separate experiments:
+  1. **zero-shot:** the frozen bundle
+  2. **benign-only recalibration:** the threshold, and optionally the baselines, refitted on
+     an early UNSW window chosen by time
+  3. **domain adaptation:** a local baseline refit, or fine-tuning on unlabeled early UNSW
+     traffic
+- UNSW labels are used only for the final scoring of a frozen configuration.
+- **Done when:** the minimum local fitting a new site needs is measured, and the cause of the
+  zero-shot failure is documented.
 
-### H. Durable serving (R3). Depends on G; needed before any pilot.
-- Stable alert IDs, live state partitioned by entity with checkpoints, and replay in chunks
-  that carries state across chunk boundaries.
-- Measure p50/p95/p99 ingest-to-alert latency and peak memory at a fixed concurrency.
-- **Effort:** 20–40 h.
-- **Done when:** scores are identical across a restart and across chunk boundaries, and the
-  load limits are published.
+### G. Release hygiene (R2). Code done; verification open.
+- Install `requirements.lock` in a clean environment and run the tests.
+- Run `scripts/release_probe.py`: check the digest, check that a mismatch is refused, and
+  check that it refuses to replace a different local model.
+- Let the CI job run on the first push.
+- Audit dependency advisories and record a decision for each.
+- **Done when:** a clean install passes the fixed real-model probe, locally and in CI.
+
+### H. Operational readiness (R3). Depends on G; needed before any pilot.
+- Dashboard browser check with the pinned scripts, once a browser tool is available.
+- Saved state: score identity across a restart and across chunk boundaries on real CICIDS
+  replay, not only synthetic data. Also concurrent writers on one SQLite file.
+- Reproducible throughput and latency benchmarks: p50, p95 and p99 ingest-to-alert latency and
+  peak memory at a fixed concurrency, with the hardware recorded.
+- Suppression: evaluate attack-episode retention before considering any cooldown. It stays
+  off until then.
+- **Done when:** scores match across restarts and chunks on real data, and the load limits are
+  published.
 
 ## Order
 
-1. A, with G in parallel
-2. B, then C, then D
-3. E and F once new data is available
-4. H before any pilot deployment
+1. P (protocol), then D (exploratory 5-seed ablation). Seeds 45 and 46 are training.
+2. C (ordering) and the F diagnosis, which need no new data.
+3. G and H verification, in parallel where the tools exist.
+4. E, then the D decision and F's adaptation experiments, once untouched data exists.
+
+## Progress log
+
+- **Dec 15:** A done (`362ec558`). B, C and D code run once on seed 42 (exploratory).
+  Behavior-only matched or beat `combo_score` and was 16x faster. The pre-written top-1%
+  criterion turned out to be uninformative, so Phase P replaces it.
