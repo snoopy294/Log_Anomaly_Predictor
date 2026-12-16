@@ -152,3 +152,17 @@ budget. Replace it before any further comparison.
 - **Dec 15:** A done (`362ec558`). B, C and D code run once on seed 42 (exploratory).
   Behavior-only matched or beat `combo_score` and was 16x faster. The pre-written top-1%
   criterion turned out to be uninformative, so Phase P replaces it.
+- **Dec 15, later:** P done (`EVALUATION_PROTOCOL.md`, committed before results). Exploratory
+  runs of D, C, the F diagnosis, G and H, written up in `RESEARCH_FINDINGS.md`:
+  - **D:** with 5 seeds, the Transformer lowers macro family recall by 4.0 points (hour-block
+    95% CI −5.3 to −2.5) and costs 18× the scoring time. On its own it catches Bot traffic, so
+    the next candidate is an "either detector fires" combination. Add it to the Phase E
+    candidate list before Phase E data is opened.
+  - **C:** 96% of rows tie on entity and minute. Shuffling tie order costs 3–6 points. E1 is
+    confirmed: `pos_emb` is not a trained weight.
+  - **F diagnosis:** UNSW has 0% known hosts and destinations and saturated NLL. Next, run the
+    three adaptation experiments with an early benign-only window.
+  - **G:** the clean install, probe and tests pass, with no advisories. CI only runs on push.
+  - **H:** restart and chunk replay is exact on real data. Serving runs at about 50 events/s with
+    the model and about 2,700 without. Checkpoint I/O needs measuring on local Linux storage.
+    Concurrent writers are untested. The browser check is still open.
