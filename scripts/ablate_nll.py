@@ -21,7 +21,7 @@ from benchmark import write_run_manifest
 from benchmark_metrics import frozen_operating_point, is_benign, per_attack_metrics
 from datasets import cicids_day_split
 from detector_bundle import DetectorRuntime, load_detector_bundle
-from research import raw_scores
+from research import CARRIED_CONTEXT, carried_stream, event_id_digest, raw_scores
 from new import calibrate_threshold, load_and_adapt_events
 
 VARIANTS = {"combo_score": "score",
@@ -31,17 +31,18 @@ VARIANTS = {"combo_score": "score",
 
 def run_ablation(development: pd.DataFrame, test: pd.DataFrame, bundle: dict, model, *,
                  target_fpr: float) -> dict:
-    stream = pd.concat([development, test], ignore_index=True)
-    stream["event_row_id"] = np.arange(len(stream))
+    stream = carried_stream(development, test)
     runtime = DetectorRuntime(bundle, model, ablations={"without_nll": ("nll",)})
     scored = raw_scores(stream, runtime)
-    on_test = scored["event_row_id"].to_numpy() >= len(development)
+    on_test = stream.loc[scored.index, "is_test"].to_numpy()
     dev, tst = scored.loc[~on_test], scored.loc[on_test]
     dev_benign = is_benign(dev["Label"])
 
-    result = {"target_fpr": float(target_fpr),
+    result = {"target_fpr": float(target_fpr), "context_policy": CARRIED_CONTEXT,
               "bundle_seed": bundle.get("dataset", {}).get("seed"),
               "development_rows": int(len(dev)), "test_rows": int(len(tst)), "variants": {}}
+    if "source_row_id" in stream:
+        result["test_event_id_sha256"] = event_id_digest(stream.loc[tst.index, "source_row_id"])
     for variant, column in VARIANTS.items():
         threshold = calibrate_threshold(dev[column].to_numpy(float)[dev_benign], target_fpr)
         calibration = {"split": "development", "benign_rows": int(dev_benign.sum()),

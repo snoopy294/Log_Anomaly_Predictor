@@ -1,10 +1,19 @@
-# Research findings: Dec 15, 2026
+# Research findings: Dec 15–16, 2026
 
 **Everything here is exploratory** in the sense of `EVALUATION_PROTOCOL.md`. CICIDS July 5–7
 and UNSW-NB15 labels have already been seen, so none of these results decides a release or the
 Transformer question. They decide what to test, and how, on untouched data in Phase E.
 Artifacts are under `outputs/runs/research/` (ignored by Git). Each JSON records the protocol
 hash and its inputs.
+
+**Context.** Sections 1 and 2 use *carried* context: July 4 and July 5–7 are one stream, so
+1,762,758 test rows are scored. The README's three-seed results table uses *fresh* context
+(1,725,664 rows). Section 6 shows the two differ only by 37,094 benign rows. Compare numbers
+within one context only.
+
+**Where this leaves the project.** Behavior-only scoring is the preferred engineering candidate
+on this evidence. The protocol's formal retention decision (§5 of `EVALUATION_PROTOCOL.md`) is
+**not** made. It needs the deferred Phase E confirmatory run.
 
 ## Summary
 
@@ -16,12 +25,15 @@ hash and its inputs.
 | Does the Transformer use event order? | Barely. Its positional embedding was never trained (E1 confirmed). Permuting everything but the last event moves NLL by only 0.16 nats. | High |
 | Why does UNSW zero-shot fail? | The detector is tied to CICIDS IP addresses. On UNSW no entity has a baseline, no destination is known, and the Transformer is maximally surprised by every event. | High |
 | Does saved serving state survive restarts? | Yes. Real-traffic replays with 80 restarts give identical scores, and alert IDs are unique. | High for one process. Concurrent writers are untested. |
-| Do the locked dependencies install and pass on a clean machine? | Yes. 243/243 tests pass, the release model's digest is verified, and no known advisories affect the 61 packages. | High |
+| Do the locked dependencies install and pass on a clean machine? | Yes. All tests passed (243 at the time), the release model's digest is verified, and no known advisories affect the 61 packages. CI now repeats this in a dedicated job. | High |
+| Do the primary benchmark and the ablations score the same rows? (M4) | No, but only in coverage. The ablations' carried context adds 37,094 test rows, all benign, verified by event ID. Shared rows score identically. | High |
 
 ## 1. Transformer ablation (Phase D, 5 seeds)
 
-`scripts/ablate_transformer.py`, seeds 42–46, the same 1,762,758 test rows for every
-configuration.
+`scripts/ablate_transformer.py`, seeds 42–46, the same 1,762,758 test rows (carried context) for
+every configuration. The seed files predate the provenance fingerprint (protocol Amendment 1). Their
+summary is reproduced exactly by `aggregate --allow-legacy`, which confirms they share protocol, source
+data, row counts, hour blocks and attack families.
 
 **Setup in brief.** The detector's score is an average of eight "how unusual is this" numbers.
 Seven describe recent behavior: how many distinct services and peers, byte statistics, and so
@@ -68,10 +80,10 @@ falls from 88% to 75% and slowloris from 93% to 81%.
 - Bot recall of 7.3% against 1.1% without it.
 - At 2,000 alerts per day, 6.2 attack episodes against 5.0.
 
-So the open question is *how* to use it, not whether to delete it. The obvious next candidate is
-an "either detector fires" combination: each score is calibrated to its own tail, and an alert
-fires if either crosses. That must be added to the Phase E candidate list *before* Phase E data
-is opened, not tuned on July 5–7.
+So the open question is *how* to use it, not whether to delete it. An "either detector fires"
+combination (each score calibrated to its own tail) is the obvious candidate. It is **deferred
+research**: if pursued, it must join the Phase E candidate list before Phase E data is opened, not
+be tuned on July 5–7.
 
 Seed notes: the behavior-only score is identical across seeds, because its baselines come from
 deterministic training rows. All seed variation is Transformer training noise: SD 0.8 points on
@@ -136,7 +148,8 @@ judging it on order.
   3.34, 99th percentile 4.61, threshold 4.31). Attacks cannot stand out, and 4.3% of all UNSW
   traffic crosses the threshold for reasons unrelated to attacks.
 
-**Implication for the Phase F experiments, written down before running them.**
+**Implication for Phase F adaptation experiments (deferred research, not run), written down
+beforehand.**
 - Threshold-only recalibration should not be enough, because NLL is saturated, not shifted.
 - The minimum viable local fitting is likely per-host behavior baselines learned from an early,
   benign-only UNSW window, used without NLL.
@@ -168,7 +181,10 @@ judging it on order.
 ## 5. Serving benchmark
 
 `scripts/serve_benchmark.py`: real July 5 flows (5,000 events, 35 hosts) through the Flask
-ingest endpoint in-process. Each thread owns its own hosts. WSL2 with 16 CPUs and an RTX 5070
+ingest endpoint **in-process** (Flask test client: no sockets, no HTTP server, one event per call).
+These are not the offline batch rates in §1. Offline vectorized scoring of a whole day runs at
+about 428k rows/s behavior-only and 24k full, while serving one event at a time runs at about
+2,700 and 50 events/s. Each thread owns its own hosts. WSL2 with 16 CPUs and an RTX 5070
 Laptop GPU, Python 3.11. Latency is for scored events, ingest to response.
 
 | Configuration | Concurrency | Events/s | p50 ms | p95 ms | p99 ms | Peak RSS |
@@ -199,10 +215,41 @@ What these numbers mean:
   1.38 GB. The model adds 0.2–0.5 GB depending on concurrency. Behavior-only adds almost nothing
   measurable.
 - **Not tested:** multiple worker processes sharing one SQLite file, long-run memory growth, and
-  a real HTTP server with network clients.
+  a real HTTP server under load with network clients. (A functional check over real HTTP, without
+  load, passed with `scripts/demo_ingest.py`.)
+- **Limitations kept for this release:** serving is one process, and all live state is in that
+  process. SQLite checkpointing commits on every event and dominates behavior-only latency. Batched
+  commits, other storage and concurrent writers are deferred. All throughput numbers are
+  in-process on one machine.
+
+## 6. Evaluation context (M4, Dec 16)
+
+`scripts/compare_context.py` (seed 42 bundle; output
+`outputs/runs/research/context_comparison/comparison.json`). Rows are keyed by the source
+`event_row_id` shared by both code paths.
+
+| | Fresh (`new.py`) | Carried (ablations) |
+|---|---|---|
+| Test rows scored | 1,725,664 (= the benchmark's recorded `n_total`) | 1,762,758 (= the ablation's recorded `test_rows`) |
+| Relationship | strict subset of carried | adds 37,094 rows |
+| The 37,094 added rows | — | **all BENIGN**, all within their host's first 16 test events, 3,846 hosts; 23,281 / 7,959 / 5,854 on July 5 / 6 / 7 |
+| Unscored under both | 89,828 rows: 89,811 benign, 4 Bot, 13 Infiltration | same |
+| Scores of shared rows | behavior score bit-identical on all 1,725,664 | full score within 1.5e-7 (40-host sample, float32) |
+
+**Reading.** A row's score depends only on its 17-event window, which is the same under both
+policies. So the policies change which rows are scored, never how a shared row scores. Attack rows
+are identical, so recall and macro family recall do not depend on the policy. FPR and precision
+shift slightly: the combined score's frozen FPR is 3.58% fresh and 3.51% carried. Nothing
+published is invalidated. The README's NLL-ablation comparison and this file's §1 are internally
+matched (one policy each). Only cross-table comparisons mixed policies, and the README now labels
+each table's context. Carried is the canonical policy for future comparable evaluations
+(Amendment 1).
 
 ## Limitations
 
+- **Untrained positional embedding (E1).** Every Transformer result here is for a model whose
+  `pos_emb` is a fixed random offset. A model with a trainable positional embedding might do
+  better, but retraining is deferred, so the Transformer question stays open on that count too.
 - **One dataset, previously examined labels.** Every number above is exploratory, and the
   confirmatory Transformer decision needs Phase E data.
 - **12 attack families, three with fewer than 25 test rows** (Infiltration, SQL injection,

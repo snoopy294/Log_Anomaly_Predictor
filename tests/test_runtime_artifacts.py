@@ -23,10 +23,23 @@ REAL_BUNDLE = ROOT / "models" / "detector_bundle"
 
 # ---------------- 2. the bundle loads in the pinned runtime ----------------
 
-@pytest.mark.skipif(not (REAL_BUNDLE / "model.keras").exists(),
-                    reason="released model.keras is not checked in (large binary); present locally")
+RELEASED_MODEL_SHA256 = "47af7d1f7621d813146890061407e2978aaaf067bd3f5b3e0b7f9e33536e0a33"
+
+
+def require_released_model() -> bool:
+    """CI's artifact job sets REQUIRE_RELEASED_MODEL=1: there a missing model fails, never skips."""
+    return os.environ.get("REQUIRE_RELEASED_MODEL") == "1"
+
+
 def test_released_bundle_loads_and_scores_in_installed_runtime():
+    if not (REAL_BUNDLE / "model.keras").exists():
+        if require_released_model():
+            pytest.fail("REQUIRE_RELEASED_MODEL=1 but models/detector_bundle/model.keras is absent; "
+                        "run scripts/release_probe.py first")
+        pytest.skip("released model.keras is not checked in (large binary); run scripts/release_probe.py")
     meta, model = load_detector_bundle(REAL_BUNDLE)
+    if require_released_model():
+        assert meta["hashes"]["model_sha256"] == RELEASED_MODEL_SHA256
     runtime = DetectorRuntime(meta, model)
     seq_len = int(meta["seq_len"])
     events = [{"entity_id": "192.168.10.50", "event_type": "TCP_WELL_KNOWN", "dst_id": "172.16.0.1",
@@ -35,7 +48,7 @@ def test_released_bundle_loads_and_scores_in_installed_runtime():
     assert all(r is None for r in results[:-1])
     final = results[-1]
     assert np.isfinite(final["score"]) and final["threshold"] == pytest.approx(meta["threshold"])
-    if meta["hashes"]["model_sha256"] == "47af7d1f7621d813146890061407e2978aaaf067bd3f5b3e0b7f9e33536e0a33":
+    if meta["hashes"]["model_sha256"] == RELEASED_MODEL_SHA256:
         assert final["score"] == pytest.approx(7.70730666, abs=1e-4)
         assert final["nll"] == pytest.approx(10.80733681, abs=1e-4)
 
@@ -55,6 +68,13 @@ def _tiny_bundle(tmp_path):
                                     columns=["entity_id", "mean_nll", "std_nll"]),
                                 global_nll_mean=1.0, global_nll_std=1.0, window_baselines=baselines,
                                 seq_len=4, score_definition={"variant": "combo_score"}, threshold=2.0)
+
+
+def test_require_flag_turns_a_missing_model_into_a_failure(monkeypatch, tmp_path):
+    monkeypatch.setenv("REQUIRE_RELEASED_MODEL", "1")
+    monkeypatch.setattr(sys.modules[__name__], "REAL_BUNDLE", tmp_path)
+    with pytest.raises(pytest.fail.Exception, match="REQUIRE_RELEASED_MODEL"):
+        test_released_bundle_loads_and_scores_in_installed_runtime()
 
 
 def test_saved_bundle_loads_in_a_fresh_process_without_the_training_module(tmp_path):

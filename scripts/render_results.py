@@ -53,8 +53,12 @@ def _selection_lines(selection: dict) -> list[str]:
 
 
 def _ablation_lines(ablation: dict) -> list[str]:
+    rows = f"{ablation['test_rows']:,} " if ablation.get("test_rows") else ""
     lines = ["", f"**Ablation** (seed {ablation['bundle_seed']} bundle; each score's threshold "
-                 "calibrated on July 4 benign traffic, applied unchanged to July 5–7)", "",
+                 "calibrated on July 4 benign traffic, applied unchanged to July 5–7; "
+                 f"{ablation.get('context_policy', 'carried')} context: July 4 history carries into test, "
+                 f"so {rows}test rows are scored, a superset of the benchmark's fresh-context rows. "
+                 "Compare these rows with each other, not with the table above)", "",
              "| Score | Recall | Macro family recall | Precision | Test FPR |", "|---|---:|---:|---:|---:|"]
     for name, row in ablation["variants"].items():
         lines.append(f"| {name} | {_pct(row['recall'])} | {_pct(row['macro_attack_family_recall'])} | "
@@ -88,15 +92,18 @@ def render(summary: dict) -> str:
     datasets = summary.get("datasets", {})
     if not datasets:
         return "_No leak-safe benchmark has been published yet._"
-    lines = ["All headline values use thresholds frozen on held-out benign calibration traffic.", "",
-             "| Dataset / experiment | Seeds | Recall | Macro family recall | Precision | F1 | Test FPR "
+    lines = ["All headline values use thresholds frozen on held-out benign calibration traffic. "
+             "Context column: *fresh* = each split sequenced on its own, so entities restart their "
+             "16-event warm-up when test begins (new.py); *carried* = calibration history carries into test.", "",
+             "| Dataset / experiment | Seeds | Context | Recall | Macro family recall | Precision | F1 | Test FPR "
              "| Benign alerts / 10k | Batch-1 p95 latency (ms) |",
-             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+             "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|"]
     for name, result in datasets.items():
         aggregate = result.get("aggregate", {})
         single = len(result.get("seeds", [])) == 1
         lines.append("| " + " | ".join([
             name, ", ".join(map(str, result.get("seeds", []))) or "n/a",
+            result.get("context_policy") or "n/a",
             _cell(aggregate.get("recall"), True, single),
             _cell(aggregate.get("macro_attack_family_recall"), True, single),
             _cell(aggregate.get("precision"), True, single),

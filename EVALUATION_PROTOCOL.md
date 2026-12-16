@@ -97,4 +97,54 @@ is chosen on calibration-period data only.
 
 ## Amendments
 
-None.
+### Amendment 1 — Dec 16, 2026: context policy, identical event IDs, provenance
+
+Written after the Phase D exploratory runs and before any confirmatory run. It changes
+nothing in sections 1–6 and does not reinterpret any result. It records how comparable
+evaluations are assembled.
+
+**Context policy (M4).** Two policies exist in the code:
+
+| Policy | Used by | What happens at the start of test |
+|---|---|---|
+| **fresh** | `new.py` (primary three-seed benchmark), UNSW zero-shot | Each split is sequenced on its own. Every entity restarts its 16-event warm-up on July 5 |
+| **carried** | `scripts/ablate_nll.py`, `scripts/ablate_transformer.py` | July 4 and July 5–7 are one chronological stream (`research.carried_stream`), so July 4 history carries into test |
+
+Verified at the event-ID level on seed 42 (`scripts/compare_context.py`,
+`outputs/runs/research/context_comparison/comparison.json`). Fresh scores 1,725,664 test rows;
+carried scores 1,762,758. Fresh is a strict subset of carried. All 37,094 extra rows are
+benign, and each falls within its entity's first 16 test events (3,846 entities). On the
+1,725,664 shared rows the behavior score is bit-identical under both policies, and full
+(Transformer) scores agree to float32 rounding (max 1.5e-7 on a 40-entity sample), because
+a row's 17-event window is the same either way. The policies differ only in coverage. Attack
+rows are identical, so recall and macro family recall do not depend on the policy. Test FPR
+and precision do: the 37,094 extra benign rows move the combined score's frozen FPR from
+3.58% (fresh) to 3.51% (carried). 89,828 test rows (89,811 benign, 4 Bot, 13 Infiltration) are
+unscored under both policies.
+
+Rules from this amendment on:
+
+1. **Canonical policy: carried.** A deployed detector does not reset at midnight, so the
+   calibration period's history carries into test. New comparable evaluations use
+   `research.carried_stream`.
+2. **Identical event IDs.** Rows are keyed by the source `event_row_id` from
+   `load_and_adapt_events`. Every compared configuration is scored on the same eligible IDs,
+   and each run records the SHA-256 digest of those IDs (`research.event_id_digest`).
+3. **Coverage separately.** Rows warming up, invalid or dropped are reported through the
+   coverage ledger (`research.coverage`), never silently mixed into eligible-row metrics.
+4. **Labels on historical results.** The three-seed benchmark in `README.md` and
+   `outputs/benchmark_summary.json` stays as published and is labelled *fresh*. The NLL
+   ablation and the five-seed Transformer ablation are labelled *carried*. Numbers are
+   compared only within one policy. No rerun is needed: no published number changes, only
+   which numbers may be set side by side.
+
+**Provenance.** `scripts/ablate_transformer.py aggregate` refuses to pool seed files unless
+they share one protocol hash, source data hash, evaluation configuration, scored event-ID
+digests, row counts, hour blocks and attack families, and form exactly the expected seed
+set. `score` refuses to reuse a seed file whose fingerprint (including the bundle hashes) no
+longer matches. A clean rebuild goes into a new `--root`. The five Phase D seed files predate
+the fingerprint. They aggregate only with `--allow-legacy`, which records the checks it could
+not apply. Their published summary is reproduced exactly under that flag. `scripts/rebaseline.sh`
+stamps its output directory with input hashes (`scripts/input_stamp.py`) and stops instead of
+resuming when data or scoring code have changed. The historical `outputs/runs/rebaseline`
+directory predates the stamp, so new runs go to a new `REBASELINE_OUT`.

@@ -6,8 +6,38 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+import hashlib
+
 from benchmark_metrics import is_benign
 from detector_bundle import DetectorRuntime, _canonical_hash
+
+# Canonical context policy for comparable evaluations (EVALUATION_PROTOCOL.md):
+# replay calibration and test as one chronological stream, so an entity's
+# calibration-period history carries into test, as it would in a detector that
+# does not restart at midnight. Rows are identified by their source
+# event_row_id; comparisons use identical eligible IDs; coverage is separate.
+CARRIED_CONTEXT = "carried"
+# new.py's primary benchmark builds each split separately: every entity
+# restarts its 16-event warm-up at the start of test.
+FRESH_CONTEXT = "fresh"
+
+
+def carried_stream(development: pd.DataFrame, test: pd.DataFrame) -> pd.DataFrame:
+    """Development then test as one stream. event_row_id becomes the stream
+    position (the row key raw_scores returns); source_row_id keeps the
+    load_and_adapt_events id, the key shared with new.py's evaluation."""
+    stream = pd.concat([development, test], ignore_index=True)
+    if "event_row_id" in stream:
+        stream["source_row_id"] = stream["event_row_id"].astype(np.int64)
+    stream["event_row_id"] = np.arange(len(stream))
+    stream["is_test"] = np.arange(len(stream)) >= len(development)
+    return stream
+
+
+def event_id_digest(ids) -> str:
+    """Order-free SHA-256 of a set of integer event IDs."""
+    values = np.unique(np.asarray(ids, dtype=np.int64))
+    return hashlib.sha256(values.astype("<i8").tobytes()).hexdigest()
 
 
 def behavior_bundle(source, threshold, directory=None):

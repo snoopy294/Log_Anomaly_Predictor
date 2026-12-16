@@ -4,6 +4,15 @@ Follow-up to the technical review of `5ce779c8`. Commit `eb3d86ac` fixed the ver
 defects: D1–D5, R1, R5 and the code part of R4. `f436174e` added the follow-up tooling and
 `362ec558` re-baselined every published result. This plan covers what remains.
 
+> **Dec 16, 2026 — closed for the portfolio release.** After the external audit of
+> `audit/current-progress`, the scope was cut to four final packages: provenance, evaluation
+> context (M4), operational verification, and documentation. All four are done (see the progress
+> log). Everything still open below is **deferred research, not a release blocker**: Phase E
+> confirmatory evaluation (and with it the formal Transformer decision), E1 retraining, new
+> Transformer architectures or fusion strategies, Phase F adaptation experiments, distributed
+> serving, checkpoint optimization, additional datasets, and dashboard features. This file is
+> kept as the record of how the work was planned. It is not a plan for further work.
+
 Ground rules for everything below:
 
 - Keep the chronological CICIDS split (train July 3, calibrate and select July 4, test
@@ -25,12 +34,13 @@ Ground rules for everything below:
 | M1 event order and availability | Code done, study open | UNSW replays by flow end. Tie shuffling moves a flow's score percentile by 13 points on average. See Phase C. |
 | M2 transfer to a new site | Open | Re-baselined zero-shot result: 0.29% recall at 4.83% FPR, ROC-AUC 0.74. See Phase F. |
 | M3 test set consulted in earlier decisions | Open | Needs untouched data. See Phase E. |
-| M4 coverage and denominators | Code done | Ledger in `research.coverage`. 126,922 test rows are still warming up. |
-| M5 NLL feature adds cost and hurts the ablation | Exploratory evidence only | One seed: behavior-only beats `combo_score` and is 16x faster. See Phase D. |
-| R2 dependencies and release provenance | Code done, not exercised | Lockfile, digest probe and CI job exist but have not run on a clean machine or in CI. |
-| R3 process-local state | Code done, not load-tested | `checkpoints.py`. Restart and chunk tests pass on synthetic data. |
+| M4 coverage and denominators | **Resolved Dec 16** | Ledger in `research.coverage`. Fresh vs carried context compared by exact event ID: carried adds 37,094 rows, all benign, and shared rows score identically. Carried is canonical (protocol Amendment 1). Historical tables are labelled by context. |
+| M5 NLL feature adds cost and hurts the ablation | Exploratory, 5 seeds | Behavior-only is the preferred engineering candidate. The formal decision is deferred to Phase E. |
+| R2 dependencies and release provenance | Verified | Clean-env lockfile install passed (Dec 15). CI's `released-artifact` job installs the lockfile, runs the digest probe, and fails if the real-model test skips. |
+| R3 process-local state | Verified for one process; limits documented | Restart and chunk replay are exact on real data. SQLite checkpoint cost, one-process serving and in-process-only benchmarks are documented in the README. |
 | E1 positional embeddings not trainable | Folded into Phase C | Checked as part of the positional-encoding question. |
-| Small items | Mostly done | Unused import and `entity` split fixed. The dashboard browser check is still open. |
+| Small items | Done except the browser check | The dashboard is served and exercised over real HTTP (`scripts/demo_ingest.py`). Rendering in a real browser is unchecked because no browser tooling was available. |
+| Experimental provenance | Done Dec 16 | `ablate_transformer.py` fingerprints and validates runs. `rebaseline.sh` refuses stale resumes (`scripts/input_stamp.py`). |
 
 ## Phases
 
@@ -166,3 +176,17 @@ budget. Replace it before any further comparison.
   - **H:** restart and chunk replay is exact on real data. Serving runs at about 50 events/s with
     the model and about 2,700 without. Checkpoint I/O needs measuring on local Linux storage.
     Concurrent writers are untested. The browser check is still open.
+- **Dec 16 (portfolio completion, final):**
+  - **Provenance:** seed-file fingerprints (protocol, source, evaluation config, bundle hashes,
+    scored event-ID digests), validated aggregation with an explicit legacy mode, isolated
+    `--root` rebuilds, and an input stamp that stops `rebaseline.sh` from resuming on changed
+    inputs. The published five-seed summary is reproduced exactly under `--allow-legacy`.
+  - **M4:** `scripts/compare_context.py` verified by event ID that carried context adds 37,094
+    benign rows and never changes a shared row's score. Protocol Amendment 1 makes carried
+    canonical. Summary and README tables now carry context labels, and no published number
+    changed.
+  - **Operations:** the CI `released-artifact` job; the real-model test fails instead of skipping
+    under `REQUIRE_RELEASED_MODEL=1`; `scripts/demo_ingest.py` checked end to end over HTTP; the
+    serving limits are documented. The browser rendering check is still not done.
+  - **Docs:** README, RESEARCH_FINDINGS and the protocol reconciled. The open items moved to
+    deferred research.
