@@ -2,11 +2,22 @@
 
 [![tests](https://github.com/snoopy294/Log_Anomaly_Predictor/actions/workflows/tests.yml/badge.svg)](https://github.com/snoopy294/Log_Anomaly_Predictor/actions/workflows/tests.yml)
 
-An unsupervised network-flow detector built around a Transformer next-event model and
-benign-trained behavioral baselines. Offline evaluation and the Flask API consume the
+An unsupervised network-flow detector that scores each destination host's recent behavior
+against benign-trained per-host baselines, with an optional Transformer next-event model as one
+of the score's inputs. Offline evaluation and the Flask API consume the
 same versioned detector bundle: vocabulary, destination buckets, byte bins, model,
 entity/global NLL statistics, behavioral baselines, score definition, threshold, and
 suppression policy are all hashed and loaded together.
+
+**Project status (portfolio release).** The released v1.0.0 bundle scores with the Transformer
+(`combo_score`). On every comparison run so far, **behavior-only scoring (the same score without
+the Transformer's NLL term) is the preferred engineering candidate**: higher macro family recall,
+lower false-positive rate, and about 16× cheaper offline scoring (50× in serving). That evidence is **exploratory**. The
+test days' labels had already informed earlier decisions, so the formal Transformer-retention
+decision in [`EVALUATION_PROTOCOL.md`](EVALUATION_PROTOCOL.md) has **not** been made. It needs an
+untouched confirmatory period (deferred, see [Future research](#future-research)). The Transformer
+code, the released model and all comparisons are kept. Details are in
+[`RESEARCH_FINDINGS.md`](RESEARCH_FINDINGS.md).
 
 ```mermaid
 flowchart TD
@@ -43,15 +54,26 @@ there). The released bundle's earlier figures were recall 95.6%, macro family re
 Large source datasets are ignored by Git; each run manifest records source SHA-256,
 row and label counts, exact temporal boundaries, configuration, seed, and environment.
 
+### How to read the numbers
+
+| Distinction | Meaning here |
+|---|---|
+| **Three-seed primary benchmark vs five-seed ablation** | The results table below is `new.py`'s benchmark, retrained on seeds 42–44. The Transformer ablation in `RESEARCH_FINDINGS.md` scores seeds 42–46 with a different script. They are different experiments, so their numbers are not interchangeable |
+| **Fresh vs carried context** | The detector needs 16 earlier events per host before it scores. *Fresh* (primary benchmark, `evaluate_behavior.py`, UNSW): test is sequenced on its own, so each host warms up again on July 5 and 1,725,664 test rows are scored. *Carried* (NLL and Transformer ablations): July 4 history carries into test, so 1,762,758 are scored. The extra 37,094 rows are all benign, verified by event ID, and shared rows score identically. So recall is unaffected, but test FPR is about 0.07 points lower under carried. Compare numbers only within one context. Carried is the canonical policy for new comparisons (protocol Amendment 1) |
+| **Frozen vs matched FPR** | *Frozen*: threshold set on July 4 benign traffic and applied unchanged. Its observed test FPR (about 3.5%) is what a deployment would see. *Matched*: threshold chosen on test benign rows so every score runs at exactly the same FPR. It is a ranking diagnostic that peeks at test labels and never selects anything |
+| **Behavior-only vs Transformer scoring** | `combo_score` = mean robust z of 7 behavioral window features **plus** the Transformer's NLL. Behavior-only drops the NLL term and skips the model call. The 7 shared features score identically |
+| **Exploratory vs confirmatory** | Every number in this repository is exploratory. CICIDS July 5–7 and UNSW labels have already been examined. Confirmatory means one run on a period frozen before its labels are opened, and none exists yet |
+| **Offline vs in-process serving throughput** | Offline batch scoring (vectorized, one process): about 428k rows/s behavior-only, about 24k full. In-process serving (Flask test client, one event per request, includes API work): about 2,700 events/s behavior-only, about 50 full. Neither is a networked HTTP load test |
+
 ## Results
 
 <!-- RESULTS:START -->
-All headline values use thresholds frozen on held-out benign calibration traffic.
+All headline values use thresholds frozen on held-out benign calibration traffic. Context column: *fresh* = each split sequenced on its own, so entities restart their 16-event warm-up when test begins (new.py); *carried* = calibration history carries into test.
 
-| Dataset / experiment | Seeds | Recall | Macro family recall | Precision | F1 | Test FPR | Benign alerts / 10k | Batch-1 p95 latency (ms) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| CICIDS2017 (cicids_days split) | 42, 43, 44 | 93.09 ± 0.76% | 63.46 ± 0.72% | 92.34 ± 0.07% | 92.71 ± 0.37% | 3.54 ± 0.05% | 354.18 ± 5.14 | 30.02 ± 5.35 |
-| UNSW-NB15 zero-shot (frozen CICIDS seed 42) | frozen | 0.29% | 0.80% | 0.86% | 0.43% | 4.83% | 482.87 | n/a |
+| Dataset / experiment | Seeds | Context | Recall | Macro family recall | Precision | F1 | Test FPR | Benign alerts / 10k | Batch-1 p95 latency (ms) |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| CICIDS2017 (cicids_days split) | 42, 43, 44 | fresh | 93.09 ± 0.76% | 63.46 ± 0.72% | 92.34 ± 0.07% | 92.71 ± 0.37% | 3.54 ± 0.05% | 354.18 ± 5.14 | 30.02 ± 5.35 |
+| UNSW-NB15 zero-shot (frozen CICIDS seed 42) | frozen | fresh | 0.29% | 0.80% | 0.86% | 0.43% | 4.83% | 482.87 | n/a |
 
 **Per-attack-family recall: CICIDS2017 (cicids_days split)** (frozen threshold; mean ± std over runs)
 
@@ -93,7 +115,7 @@ All headline values use thresholds frozen on held-out benign calibration traffic
 | multi_timescale | 3.42% | 12.78% | 1.00% |
 | isolation_forest | 0.12% | 0.43% | 1.00% |
 
-**Ablation** (seed 42 bundle; each score's threshold calibrated on July 4 benign traffic, applied unchanged to July 5–7)
+**Ablation** (seed 42 bundle; each score's threshold calibrated on July 4 benign traffic, applied unchanged to July 5–7; carried context: July 4 history carries into test, so 1,762,758 test rows are scored, a superset of the benchmark's fresh-context rows. Compare these rows with each other, not with the table above)
 
 | Score | Recall | Macro family recall | Precision | Test FPR |
 |---|---:|---:|---:|---:|
@@ -129,17 +151,20 @@ published even when they are lower than earlier experiments.
   over seven behavioral window features plus NLL as an eighth. The ablation table shows what
   removing the NLL feature does.
 - **The NLL feature hurts:** removing it raises macro family recall from 64.46% to 67.30%, raises recall from
-  94.16% to 96.50%, and lowers test FPR from 3.51% to 2.89% (seed 42).
-- **A behavior-only scorer does as well, about 16x faster** (`scripts/evaluate_behavior.py`,
-  seed 42, exploratory). Dropping the model call and recalibrating on July 4 benign traffic
-  (threshold 3.888) gives 96.5% recall at 2.9% test FPR, against 94.2% at 3.6% for
-  `combo_score`, and catches 16 of 29 attack episodes against 14. Scoring July 5–7 takes 4.6 s
-  against 75.5 s. The policy written down beforehand (`scripts/review_policy.md`) keeps the
-  Transformer only if it adds at least 1 point of recall in the top 1% of flows; it adds none
-  (3.17% vs 3.18%). That budget is a weak test, though: attacks are 29% of test rows, so no score
-  can exceed 3.18% there. These July 5–7 labels were seen before, so this is not a release decision.
+  94.16% to 96.50%, and lowers test FPR from 3.51% to 2.89% (seed 42, carried context; the five-seed
+  ablation in `RESEARCH_FINDINGS.md` agrees: −4.0 points of macro family recall, bootstrap 95% interval
+  −5.3 to −2.5).
+- **A behavior-only scorer does better, about 16x faster** (`scripts/evaluate_behavior.py`,
+  seed 42, fresh context, exploratory). Dropping the model call and recalibrating on July 4 benign traffic
+  (threshold 3.888) gives 96.50% recall at 2.91% test FPR, against 94.16% at 3.58% for
+  `combo_score` on the same 1,725,664 rows, and catches 16 of 29 attack episodes against 14. Scoring July 5–7 takes 4.6 s
+  against 75.5 s. This makes behavior-only the preferred engineering candidate. It is not a
+  release decision: these July 5–7 labels were seen before. The older top-1% criterion in
+  `scripts/review_policy.md` is superseded by `EVALUATION_PROTOCOL.md`, because attacks are 29% of
+  test rows and no score can recall more than 3.18% of them in the top 1%.
 - **Coverage.** The same script accounts for every row as scored, warming up, invalid or dropped.
-  126,922 July 5–7 rows (126,905 benign) are still warming up and unscored, so all-row FPR (2.6%) is lower than
+  Under fresh context, 126,922 July 5–7 rows (126,905 benign) are still warming up and unscored
+  (89,828 under carried context, including 4 Bot and 13 Infiltration rows), so all-row FPR (2.6%) is lower than
   eligible-row FPR (2.9%). Rows sharing a timestamp have no defined order: shuffling ties moves a
   flow's score percentile by 13 points on average (95th percentile 36), and changes which rows are
   eligible for 4,435 of them.
@@ -185,10 +210,12 @@ published even when they are lower than earlier experiments.
 - **The detector does not transfer to another network.** On UNSW-NB15, the frozen seed-42
   bundle catches 0.29% of attacks (0.80% macro family recall) while flagging 4.83% of benign
   flows, so precision is 0.86%. UNSW flows are now ordered by when their bytes are known
-  (flow end, `Ltime`), not flow start. Vocabulary is not the problem: every UNSW event maps to a known
-  CICIDS port-class token (unknown-token rate 0%). The scores still rank somewhat (ROC-AUC 0.74),
-  but a threshold calibrated on CICIDS benign traffic means nothing on a different network's
-  baseline. The CICIDS results above describe a detector calibrated on its own network, and any
+  (flow end, `Ltime`), not flow start. **Zero unknown tokens is not zero unfamiliarity:** every UNSW
+  event maps to an in-vocabulary token (unknown-token rate 0%), but only because unseen peers
+  collapse to `DST=OTHER`. No UNSW host has its own baseline and no UNSW peer is a known destination
+  (0% of rows on both, `RESEARCH_FINDINGS.md` §3). The NLL term saturates, so scores bunch in a narrow band.
+  They still rank somewhat (ROC-AUC 0.74), but a threshold calibrated on CICIDS benign traffic
+  means nothing on a different network's baseline. The CICIDS results above describe a detector calibrated on its own network, and any
   new deployment needs its own benign calibration window at least.
 - **Alert suppression is off.** On the July 4 development day, a 300-second per-entity cooldown
   removes 97% of alerts (14,277 → 412 for seed 42) but keeps only 0.2% recall, because most
@@ -200,21 +227,48 @@ published even when they are lower than earlier experiments.
   off, so its deployed policy equals the raw threshold and the published numbers describe it.
   Earlier versions of this README quoted a 99.97% reduction; that run decoded pandas 3
   microsecond timestamps as nanoseconds, so the cooldown effectively spanned days.
+- **The Transformer's positional embedding was never trained.** `pos_emb` is evaluated once at
+  model build time on a constant `tf.range`, so it is a fixed random offset, not a learned weight
+  (confirmed by inspecting the saved model). The Transformer therefore behaves close to "last event
+  plus a bag of context". Every Transformer result here describes that model. A corrected model has
+  not been trained (deferred).
+- **Results depend on the order of same-minute events.** CICIDS timestamps have one-minute
+  resolution and 96% of rows share their host and minute with others. Shuffling tied events costs
+  3.4 (behavior-only) to 6.3 (full) points of macro family recall (`RESEARCH_FINDINGS.md` §2).
 - **Testbed data.** CICIDS2017 and UNSW-NB15 are generated lab traffic. These numbers are not a
   claim about production performance.
 
 ## Run the dashboard
 
-The trained model (`model.keras`, 28 MB) is not committed. Download it from the latest
-GitHub Release into the bundle directory, then start the API. The bundle checks the model's
-SHA-256 at startup.
+The trained model (`model.keras`, 28 MB) is not committed. `scripts/release_probe.py` downloads
+v1.0.0 from the GitHub Release, checks its pinned SHA-256, and refuses to overwrite a different local
+model. The bundle checks the model's SHA-256 again at startup.
 
 ```bash
-python -m pip install -r requirements.txt
-curl -L -o models/detector_bundle/model.keras \
-  https://github.com/snoopy294/Log_Anomaly_Predictor/releases/latest/download/model.keras
-python backend.py   # or: make serve
+python -m pip install -r requirements.lock      # exact versions CI installs
+python scripts/release_probe.py                 # verified download into models/detector_bundle/
+python backend.py                               # or: make serve; open the Dashboard URL it prints
 ```
+
+### Demonstration (about 10 minutes, no GPU or dataset needed)
+
+1. Install and fetch the model as above, then run `python -m pytest tests -q`. The real-model
+   test loads and scores the released bundle.
+2. Start `python backend.py` and open the dashboard.
+3. In a second terminal: `python scripts/demo_ingest.py --url http://127.0.0.1:5000 --pattern scan`
+   (or `flood`, `bytes`). One synthetic host sends 40 varied normal events. The first 16 return
+   `warming_up` and the rest are scored below the threshold. Then comes 40 events of the chosen
+   attack pattern. Alerts appear in the dashboard within about ten events, and the script prints
+   the first `alert_id`. Without `--url` it runs in-process and needs no server.
+4. `POST /api/explain` with `{"alert_id": 1}` decomposes that alert's score into its features.
+   For `scan` the top features are `tok_top_share`, `repeat_last` and `dst_uniq`.
+5. Walk through the results table, the "How to read the numbers" table, and `RESEARCH_FINDINGS.md`
+   §1 (Transformer ablation) for the main finding: the simpler score wins on this data.
+
+Verified for this release without a browser: the server process serves the dashboard page (HTTP 200)
+and every API it calls, and `demo_ingest.py` raises and explains alerts over real HTTP. The
+dashboard's rendering and charts have **not** been checked in a real browser (no browser tooling
+was available).
 
 `requirements.txt` pins TensorFlow 2.21.0 / Keras 3.15.1, the versions the released
 `model.keras` was saved with. Keras reads archives from its own or older versions only, so the
@@ -231,6 +285,18 @@ detector is loaded. Multiple worker processes would split an entity's
 events between them and break causal scoring; to scale out, shard entities across independent
 instances. `BACKEND_MAX_ENTITIES` (default 50 000) bounds memory by evicting the least recently
 seen idle entity, which then warms up again.
+
+**Serving limitations (measured, not fixed).**
+- *One process.* All live state is in memory in one process, and there is no horizontal scaling
+  or multi-worker sharing.
+- *SQLite checkpointing is the bottleneck.* Saving serving state commits to SQLite on every event:
+  5–7 ms per event on native Windows, about 19 ms on WSL's `/mnt/c`. Behavior-only throughput falls
+  from about 2,700 to about 50–100 events/s with checkpointing on. Concurrent writers to one
+  SQLite file were not tested, and batched commits were not implemented.
+- *In-process measurement.* `scripts/serve_benchmark.py` drives the Flask app in the same process
+  (no sockets, no real HTTP server, no network clients) for 5,000 events. Long-run memory growth,
+  gunicorn under load, and networked latency are unmeasured. Restart equivalence
+  (`scripts/check_restart.py`) was verified for one process only.
 
 ## Reproduce
 
@@ -313,8 +379,29 @@ Every published number is regenerated by one resumable command (about 1 hour on 
 runs everything below and then rewrites `outputs/benchmark_summary.json` and the results block:
 
 ```bash
-make rebaseline   # under WSL: PYTHON=$CONDA_PREFIX/bin/python make rebaseline
+make rebaseline REBASELINE_OUT=outputs/runs/rebaseline-YYYYMMDD
+# under WSL: PYTHON=$CONDA_PREFIX/bin/python make rebaseline REBASELINE_OUT=...
 ```
+
+The run stamps its output directory with hashes of the data and scoring code
+(`scripts/input_stamp.py`). Resuming is allowed only while they match. After any change, the run
+stops instead of reusing stale outputs. The published results were produced in
+`outputs/runs/rebaseline/` before stamping existed, so new runs need a new `REBASELINE_OUT`.
+
+Research scripts (exploratory, see `RESEARCH_FINDINGS.md`; all use carried context):
+
+```bash
+python scripts/ablate_transformer.py score --seeds 42 43 44 45 46 --root outputs/runs/research/<new-dir>
+python scripts/ablate_transformer.py aggregate --root outputs/runs/research/<new-dir>
+python scripts/compare_context.py      # M4: fresh vs carried scored event IDs
+python scripts/order_robustness.py     # tie-order sensitivity
+python scripts/diagnose_transfer.py    # why UNSW zero-shot fails (no UNSW labels used)
+```
+
+`aggregate` refuses seed files that disagree on protocol, data, configuration, scored event IDs,
+hour blocks or attack families. `score` refuses to reuse a seed file made under a different
+fingerprint. The published five-seed summary predates these fingerprints and is reproduced with
+`aggregate --allow-legacy`.
 
 To consolidate by hand instead (paths for the released-bundle runs):
 
@@ -353,9 +440,27 @@ python scripts/render_results.py --summary outputs/benchmark_summary.json
 | `scripts/ablate_nll.py` | frozen-bundle ablation: combo score with vs. without the Transformer NLL feature |
 | `scripts/threshold_drift.py` | per-day FPR of the frozen threshold vs. nightly benign and label-free recalibration |
 | `scripts/explain_false_positives.py` | per-day false-positive breakdown by entity, cold start, feature, hour, and peer |
+| `scripts/evaluate_behavior.py` | behavior-only vs `combo_score` on identical rows, with the coverage ledger |
+| `scripts/ablate_transformer.py` | five-seed Transformer ablation with provenance-checked aggregation |
+| `scripts/compare_context.py` | exact scored-event-ID comparison of fresh vs carried context |
+| `scripts/rebaseline.sh`, `scripts/input_stamp.py` | one-command regeneration with a stale-output guard |
+| `scripts/release_probe.py` | digest-verified download of the released model |
+| `scripts/serve_benchmark.py`, `scripts/check_restart.py` | in-process serving benchmark and restart equivalence |
 | `scripts/consolidate_benchmarks.py` | builds `outputs/benchmark_summary.json` from run artifacts |
 | `scripts/render_results.py` | the only writer of the README results block |
 | `tests/` | deterministic split, adapter, metric, scoring, and parity fixtures |
+
+## Future research
+
+Deliberately out of scope for this release:
+
+- **Phase E confirmatory evaluation.** One frozen run on untouched data, which decides Transformer
+  retention under `EVALUATION_PROTOCOL.md` §5.
+- Retraining with a trainable positional embedding (E1), new Transformer architectures, and other
+  ways of combining it with the behavioral score (for example "either detector fires").
+- Cross-dataset adaptation experiments (benign recalibration, local baseline refit on UNSW).
+- Distributed serving, batched or alternative checkpoint storage, additional datasets, and
+  dashboard features.
 
 ### API
 
