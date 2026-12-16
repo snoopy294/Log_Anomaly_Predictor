@@ -9,74 +9,74 @@
       ],
       "aggregate": {
         "recall": {
-          "mean": 0.9536563074666579,
-          "std": 0.004821779878738251
+          "mean": 0.9309288393101728,
+          "std": 0.0076396233142142275
         },
         "precision": {
-          "mean": 0.9159624581601021,
-          "std": 0.000975559763531065
+          "mean": 0.9234224390821654,
+          "std": 0.0007448100001753232
         },
         "f1": {
-          "mean": 0.9344224811119859,
-          "std": 0.002235309860436535
+          "mean": 0.927144118706788,
+          "std": 0.003723438515606916
         },
         "observed_test_fpr": {
-          "mean": 0.04014174636800292,
-          "std": 0.0005984722309490004
+          "mean": 0.03541799455263839,
+          "std": 0.0005141442366809092
         },
         "benign_alerts_per_10000_events": {
-          "mean": 401.4174636800292,
-          "std": 5.9847223094899995
+          "mean": 354.17994552638385,
+          "std": 5.141442366809063
         },
         "macro_attack_family_recall": {
-          "mean": 0.652490353189716,
-          "std": 0.003860958405957444
+          "mean": 0.6346272313567498,
+          "std": 0.007233879791279045
         },
         "batch_one_p95_ms": {
-          "mean": 29.12721438322781,
-          "std": 3.97879498732147
+          "mean": 30.016092833460547,
+          "std": 5.349108274528021
         }
       },
       "per_family": {
         "Bot": {
-          "mean": 0.000683060109289646,
-          "std": 0.00024149821761832723,
+          "mean": 0.0005122950819672623,
+          "std": 0.0,
           "n_runs": 3,
           "sample_count": 1952
         },
         "DDoS": {
-          "mean": 0.8511879190262318,
-          "std": 0.020943879158604125,
+          "mean": 0.7599661524441842,
+          "std": 0.027773157059476267,
           "n_runs": 3,
           "sample_count": 128025
         },
         "DoS GoldenEye": {
-          "mean": 0.9583211891576799,
-          "std": 0.003949577690575877,
+          "mean": 0.9529777518702031,
+          "std": 0.003829865606611693,
           "n_runs": 3,
           "sample_count": 10293
         },
         "DoS Hulk": {
-          "mean": 0.992212860079175,
-          "std": 0.0005071159472395445,
+          "mean": 0.9899285744290373,
+          "std": 0.0010850440416803684,
           "n_runs": 3,
           "sample_count": 230123
         },
         "DoS Slowhttptest": {
-          "mean": 0.9600533430320665,
-          "std": 0.001010688731316787,
+          "mean": 0.9592653209674488,
+          "std": 0.0008267067768070464,
           "n_runs": 3,
           "sample_count": 5499
         },
         "DoS slowloris": {
-          "mean": 0.8262019783758915,
-          "std": 0.03065402547633088,
+          "mean": 0.8215435932827236,
+          "std": 0.06118232882348127,
           "n_runs": 3,
           "sample_count": 5796
         },
         "Heartbleed": {
-          "mean": 0.4545454545454546,
-          "std": 0.0,
+          "mean": 0.3636363636363636,
+          "std": 5.551115123125783e-17,
           "n_runs": 3,
           "sample_count": 11
         },
@@ -87,14 +87,14 @@
           "sample_count": 23
         },
         "PortScan": {
-          "mean": 0.9973069528055548,
-          "std": 3.423403782920486e-05,
+          "mean": 0.9971474270169517,
+          "std": 0.00012047005408999156,
           "n_runs": 3,
           "sample_count": 158804
         },
         "Web Attack \u2013 Brute Force": {
-          "mean": 0.8998009289980092,
-          "std": 0.008952048814354364,
+          "mean": 0.8942711789427117,
+          "std": 0.005120918780265534,
           "n_runs": 3,
           "sample_count": 1507
         },
@@ -105,8 +105,8 @@
           "sample_count": 21
         },
         "Web Attack \u2013 XSS": {
-          "mean": 0.8895705521472393,
-          "std": 0.006626524231500876,
+          "mean": 0.8762781186094069,
+          "std": 0.00689710509367692,
           "n_runs": 3,
           "sample_count": 652
         }
@@ -115,27 +115,28 @@
         {
           "seed": 42,
           "frozen_operating_point": {
-            "threshold": 4.209820992090631,
+            "threshold": 4.312528426398183,
             "calibration_population": {
               "split": "validation",
               "benign_windows": 370036,
               "target_fpr": 0.01,
-              "labels_used_for_threshold": false
+              "labels_used_for_threshold": true,
+              "attack_labels_used_for_threshold": false
             },
             "confusion": {
-              "tp": 518818,
-              "fp": 46908,
-              "tn": 1136050,
-              "fn": 23888
+              "tp": 511006,
+              "fp": 42399,
+              "tn": 1140559,
+              "fn": 31700
             },
-            "recall": 0.9559835343629884,
-            "tpr": 0.9559835343629884,
-            "precision": 0.9170835351389188,
-            "f1": 0.9361295956811064,
-            "observed_test_fpr": 0.03965314068631346,
-            "benign_alerts_per_10000_events": 396.53140686313463
+            "recall": 0.9415890003058747,
+            "tpr": 0.9415890003058747,
+            "precision": 0.9233852242028894,
+            "f1": 0.9323982698832509,
+            "observed_test_fpr": 0.0358415091660059,
+            "benign_alerts_per_10000_events": 358.4150916600589
           },
-          "macro_attack_family_recall": 0.6489206290251402,
+          "macro_attack_family_recall": 0.644597338787917,
           "per_family": {
             "Bot": {
               "sample_count": 1952,
@@ -143,27 +144,27 @@
             },
             "DDoS": {
               "sample_count": 128025,
-              "recall": 0.8640343682874438
+              "recall": 0.7983675063464167
             },
             "DoS GoldenEye": {
               "sample_count": 10293,
-              "recall": 0.9595841834256291
+              "recall": 0.9535606723015642
             },
             "DoS Hulk": {
               "sample_count": 230123,
-              "recall": 0.9915001977203496
+              "recall": 0.9914306696853422
             },
             "DoS Slowhttptest": {
               "sample_count": 5499,
-              "recall": 0.9596290234588107
+              "recall": 0.9594471722131297
             },
             "DoS slowloris": {
               "sample_count": 5796,
-              "recall": 0.7903726708074534
+              "recall": 0.9063146997929606
             },
             "Heartbleed": {
               "sample_count": 11,
-              "recall": 0.4545454545454546
+              "recall": 0.36363636363636365
             },
             "Infiltration": {
               "sample_count": 23,
@@ -175,7 +176,7 @@
             },
             "Web Attack \u2013 Brute Force": {
               "sample_count": 1507,
-              "recall": 0.8891838088918381
+              "recall": 0.8964830789648308
             },
             "Web Attack \u2013 Sql Injection": {
               "sample_count": 21,
@@ -183,36 +184,37 @@
             },
             "Web Attack \u2013 XSS": {
               "sample_count": 652,
-              "recall": 0.8803680981595092
+              "recall": 0.8680981595092024
             }
           },
-          "batch_one_p95_ms": 23.8929649999818,
-          "artifact": "outputs/runs/cicids2017/seed-42/metrics_summary.json"
+          "batch_one_p95_ms": 27.529717500027562,
+          "artifact": "outputs/runs/rebaseline/cicids2017/seed-42/metrics_summary.json"
         },
         {
           "seed": 43,
           "frozen_operating_point": {
-            "threshold": 4.1797096790091,
+            "threshold": 4.287449755632522,
             "calibration_population": {
               "split": "validation",
               "benign_windows": 370036,
               "target_fpr": 0.01,
-              "labels_used_for_threshold": false
+              "labels_used_for_threshold": true,
+              "attack_labels_used_for_threshold": false
             },
             "confusion": {
-              "tp": 513911,
-              "fp": 47067,
-              "tn": 1135891,
-              "fn": 28795
+              "tp": 501502,
+              "fp": 41042,
+              "tn": 1141916,
+              "fn": 41204
             },
-            "recall": 0.9469418064292637,
-            "tpr": 0.9469418064292637,
-            "precision": 0.9160983140158794,
-            "f1": 0.9312647460686211,
-            "observed_test_fpr": 0.039787549515705546,
-            "benign_alerts_per_10000_events": 397.87549515705547
+            "recall": 0.9240767561073583,
+            "tpr": 0.9240767561073583,
+            "precision": 0.924352679229703,
+            "f1": 0.9242146970744067,
+            "observed_test_fpr": 0.03469438475415019,
+            "benign_alerts_per_10000_events": 346.9438475415019
           },
-          "macro_attack_family_recall": 0.650697045102709,
+          "macro_attack_family_recall": 0.6316274342014757,
           "per_family": {
             "Bot": {
               "sample_count": 1952,
@@ -220,27 +222,27 @@
             },
             "DDoS": {
               "sample_count": 128025,
-              "recall": 0.821652021089631
+              "recall": 0.7336223393868385
             },
             "DoS GoldenEye": {
               "sample_count": 10293,
-              "recall": 0.9624016321772078
+              "recall": 0.9573496551054115
             },
             "DoS Hulk": {
               "sample_count": 230123,
-              "recall": 0.9926387192935952
+              "recall": 0.9889059329141372
             },
             "DoS Slowhttptest": {
               "sample_count": 5499,
-              "recall": 0.961447535915621
+              "recall": 0.9601745771958538
             },
             "DoS slowloris": {
               "sample_count": 5796,
-              "recall": 0.8229813664596273
+              "recall": 0.794168391994479
             },
             "Heartbleed": {
               "sample_count": 11,
-              "recall": 0.4545454545454546
+              "recall": 0.36363636363636365
             },
             "Infiltration": {
               "sample_count": 23,
@@ -248,7 +250,7 @@
             },
             "PortScan": {
               "sample_count": 158804,
-              "recall": 0.9973426362056371
+              "recall": 0.9970529709579103
             },
             "Web Attack \u2013 Brute Force": {
               "sample_count": 1507,
@@ -260,64 +262,65 @@
             },
             "Web Attack \u2013 XSS": {
               "sample_count": 652,
-              "recall": 0.8957055214723927
+              "recall": 0.8849693251533742
             }
           },
-          "batch_one_p95_ms": 29.95599085031699,
-          "artifact": "outputs/runs/cicids2017/seed-43/metrics_summary.json"
+          "batch_one_p95_ms": 37.446597549990166,
+          "artifact": "outputs/runs/rebaseline/cicids2017/seed-43/metrics_summary.json"
         },
         {
           "seed": 44,
           "frozen_operating_point": {
-            "threshold": 4.241979119808066,
+            "threshold": 4.30770013934508,
             "calibration_population": {
               "split": "validation",
               "benign_windows": 370036,
               "target_fpr": 0.01,
-              "labels_used_for_threshold": false
+              "labels_used_for_threshold": true,
+              "attack_labels_used_for_threshold": false
             },
             "confusion": {
-              "tp": 519936,
-              "fp": 48483,
-              "tn": 1134475,
-              "fn": 22770
+              "tp": 503154,
+              "fp": 42253,
+              "tn": 1140705,
+              "fn": 39552
             },
-            "recall": 0.9580435816077213,
-            "tpr": 0.9580435816077213,
-            "precision": 0.9147055253255081,
-            "f1": 0.9358731015862302,
-            "observed_test_fpr": 0.040984548901989756,
-            "benign_alerts_per_10000_events": 409.84548901989757
+            "recall": 0.9271207615172856,
+            "tpr": 0.9271207615172856,
+            "precision": 0.9225294138139041,
+            "f1": 0.9248193891627066,
+            "observed_test_fpr": 0.03571808973775908,
+            "benign_alerts_per_10000_events": 357.1808973775907
           },
-          "macro_attack_family_recall": 0.657853385441299,
+          "macro_attack_family_recall": 0.6276569210808568,
           "per_family": {
             "Bot": {
               "sample_count": 1952,
-              "recall": 0.0010245901639344135
+              "recall": 0.0005122950819672623
             },
             "DDoS": {
               "sample_count": 128025,
-              "recall": 0.8678773677016207
+              "recall": 0.747908611599297
             },
             "DoS GoldenEye": {
               "sample_count": 10293,
-              "recall": 0.9529777518702031
+              "recall": 0.9480229282036335
             },
             "DoS Hulk": {
               "sample_count": 230123,
-              "recall": 0.9924996632235804
+              "recall": 0.9894491206876322
             },
             "DoS Slowhttptest": {
               "sample_count": 5499,
-              "recall": 0.9590834697217676
+              "recall": 0.9581742134933624
             },
             "DoS slowloris": {
               "sample_count": 5796,
-              "recall": 0.8652518978605935
+              "recall": 0.7641476880607315
             },
             "Heartbleed": {
               "sample_count": 11,
-              "recall": 0.4545454545454546
+              "recall": 0.36363636363636365
             },
             "Infiltration": {
               "sample_count": 23,
@@ -325,11 +328,11 @@
             },
             "PortScan": {
               "sample_count": 158804,
-              "recall": 0.9972607742878014
+              "recall": 0.9970718621697187
             },
             "Web Attack \u2013 Brute Force": {
               "sample_count": 1507,
-              "recall": 0.9110816191108162
+              "recall": 0.887193098871931
             },
             "Web Attack \u2013 Sql Injection": {
               "sample_count": 21,
@@ -337,11 +340,11 @@
             },
             "Web Attack \u2013 XSS": {
               "sample_count": 652,
-              "recall": 0.8926380368098159
+              "recall": 0.8757668711656441
             }
           },
-          "batch_one_p95_ms": 33.532687299384634,
-          "artifact": "outputs/runs/cicids2017/seed-44/metrics_summary.json"
+          "batch_one_p95_ms": 25.07196345036391,
+          "artifact": "outputs/runs/rebaseline/cicids2017/seed-44/metrics_summary.json"
         }
       ]
     },
@@ -351,69 +354,69 @@
       ],
       "aggregate": {
         "recall": {
-          "mean": 0.0055928202636971154,
+          "mean": 0.0028867173632779655,
           "std": 0.0
         },
         "precision": {
-          "mean": 0.01257095661060132,
+          "mean": 0.008580314333845498,
           "std": 0.0
         },
         "f1": {
-          "mean": 0.007741462731279432,
+          "mean": 0.004320026842885237,
           "std": 0.0
         },
         "observed_test_fpr": {
-          "mean": 0.06359804832483319,
+          "mean": 0.04828741540990273,
           "std": 0.0
         },
         "benign_alerts_per_10000_events": {
-          "mean": 635.9804832483319,
+          "mean": 482.8741540990273,
           "std": 0.0
         },
         "macro_attack_family_recall": {
-          "mean": 0.011019128919969997,
+          "mean": 0.007988634685514164,
           "std": 0.0
         }
       },
       "per_family": {
         "Analysis": {
-          "mean": 0.0033619723571162163,
+          "mean": 0.0014942099364960715,
           "std": 0.0,
           "n_runs": 1,
           "sample_count": 2677
         },
         "Backdoor": {
-          "mean": 0.009016745384285096,
+          "mean": 0.0012881064834693312,
           "std": 0.0,
           "n_runs": 1,
           "sample_count": 2329
         },
         "DoS": {
-          "mean": 0.013158700042842253,
+          "mean": 0.007221984209559995,
           "std": 0.0,
           "n_runs": 1,
           "sample_count": 16339
         },
         "Exploits": {
-          "mean": 0.015550104642527596,
+          "mean": 0.0076737853590476135,
           "std": 0.0,
           "n_runs": 1,
           "sample_count": 44437
         },
         "Fuzzers": {
-          "mean": 0.02623221282738708,
+          "mean": 0.013817281913796609,
           "std": 0.0,
           "n_runs": 1,
           "sample_count": 24245
         },
         "Generic": {
-          "mean": 0.0004780247830324935,
+          "mean": 0.00018564069243975911,
           "std": 0.0,
           "n_runs": 1,
           "sample_count": 215470
         },
         "Reconnaissance": {
-          "mean": 0.008385894495412827,
+          "mean": 0.005733944954128489,
           "std": 0.0,
           "n_runs": 1,
           "sample_count": 13952
@@ -425,7 +428,7 @@
           "sample_count": 1503
         },
         "Worms": {
-          "mean": 0.02298850574712641,
+          "mean": 0.03448275862068961,
           "std": 0.0,
           "n_runs": 1,
           "sample_count": 174
@@ -435,53 +438,53 @@
         {
           "seed": "frozen",
           "frozen_operating_point": {
-            "threshold": 4.209820992090631,
+            "threshold": 4.312528426398183,
             "calibration_population": {
               "dataset": "CICIDS2017",
               "bundle_model_version": "1"
             },
             "confusion": {
-              "tp": 1796,
-              "fp": 141073,
-              "tn": 2077124,
-              "fn": 319330
+              "tp": 927,
+              "fp": 107111,
+              "tn": 2111086,
+              "fn": 320199
             },
-            "recall": 0.0055928202636971154,
-            "tpr": 0.0055928202636971154,
-            "precision": 0.01257095661060132,
-            "f1": 0.007741462731279432,
-            "observed_test_fpr": 0.06359804832483319,
-            "benign_alerts_per_10000_events": 635.9804832483319
+            "recall": 0.0028867173632779655,
+            "tpr": 0.0028867173632779655,
+            "precision": 0.008580314333845498,
+            "f1": 0.004320026842885237,
+            "observed_test_fpr": 0.04828741540990273,
+            "benign_alerts_per_10000_events": 482.8741540990273
           },
-          "macro_attack_family_recall": 0.011019128919969997,
+          "macro_attack_family_recall": 0.007988634685514164,
           "per_family": {
             "Analysis": {
               "sample_count": 2677,
-              "recall": 0.0033619723571162163
+              "recall": 0.0014942099364960715
             },
             "Backdoor": {
               "sample_count": 2329,
-              "recall": 0.009016745384285096
+              "recall": 0.0012881064834693312
             },
             "DoS": {
               "sample_count": 16339,
-              "recall": 0.013158700042842253
+              "recall": 0.007221984209559995
             },
             "Exploits": {
               "sample_count": 44437,
-              "recall": 0.015550104642527596
+              "recall": 0.0076737853590476135
             },
             "Fuzzers": {
               "sample_count": 24245,
-              "recall": 0.02623221282738708
+              "recall": 0.013817281913796609
             },
             "Generic": {
               "sample_count": 215470,
-              "recall": 0.0004780247830324935
+              "recall": 0.00018564069243975911
             },
             "Reconnaissance": {
               "sample_count": 13952,
-              "recall": 0.008385894495412827
+              "recall": 0.005733944954128489
             },
             "Shellcode": {
               "sample_count": 1503,
@@ -489,78 +492,78 @@
             },
             "Worms": {
               "sample_count": 174,
-              "recall": 0.02298850574712641
+              "recall": 0.03448275862068961
             }
           },
           "batch_one_p95_ms": null,
-          "artifact": "outputs/runs/unsw_nb15_zero_shot/cicids-frozen/metrics.json"
+          "artifact": "outputs/runs/rebaseline/unsw_nb15_zero_shot/cicids-frozen/metrics.json"
         }
       ]
     }
   },
   "selection": {
-    "artifact": "outputs/runs/candidate_selection/seed-42-rerun/candidate_selection.json",
+    "artifact": "outputs/runs/rebaseline/candidate_selection/seed-42-rerun/candidate_selection.json",
     "winner": "equal_weight_combined",
-    "winner_threshold": 4.209821055785287,
+    "winner_threshold": 4.312528239591047,
     "candidates": [
       {
         "variant": "transformer_nll",
-        "macro_attack_family_recall": 0.0,
-        "precision": 0.0,
-        "fpr": 0.010001729561448075
+        "macro_attack_family_recall": 0.0003173785993732525,
+        "precision": 0.0010799136069114472,
+        "fpr": 0.009999027121685457
       },
       {
         "variant": "equal_weight_combined",
-        "macro_attack_family_recall": 0.7394079781042746,
-        "precision": 0.7411345037420438,
-        "fpr": 0.010001729561448075
+        "macro_attack_family_recall": 0.7383849658584529,
+        "precision": 0.740841913567276,
+        "fpr": 0.009999027121685457
       },
       {
         "variant": "multi_timescale",
-        "macro_attack_family_recall": 0.0,
-        "precision": 0.0,
-        "fpr": 0.010001729561448075
+        "macro_attack_family_recall": 0.03417426587632966,
+        "precision": 0.12776991984912778,
+        "fpr": 0.009999027121685457
       },
       {
         "variant": "isolation_forest",
-        "macro_attack_family_recall": 0.0015433391900167015,
-        "precision": 0.005374899220639613,
-        "fpr": 0.010001729561448075
+        "macro_attack_family_recall": 0.0012041836872186962,
+        "precision": 0.004305705059203444,
+        "fpr": 0.009999027121685457
       }
     ]
   },
   "ablation": {
-    "artifact": "outputs/runs/ablation/seed-42/ablation.json",
+    "artifact": "outputs/runs/rebaseline/ablation/seed-42/ablation.json",
     "bundle_seed": 42,
     "variants": {
       "combo_score": {
-        "recall": 0.9559835343629884,
-        "precision": 0.9163012244595193,
-        "f1": 0.935721854244915,
-        "observed_test_fpr": 0.038843426345762315,
-        "macro_attack_family_recall": 0.6489206290251402
+        "recall": 0.9415890003058747,
+        "precision": 0.9226083329872841,
+        "f1": 0.9320020390724957,
+        "observed_test_fpr": 0.035133748397609285,
+        "macro_attack_family_recall": 0.644597338787917
       },
       "combo_without_nll": {
-        "recall": 0.9783492351291491,
-        "precision": 0.9398549211058282,
-        "f1": 0.9587158282474451,
-        "observed_test_fpr": 0.027849632638608846,
-        "macro_attack_family_recall": 0.6788558386194387
+        "recall": 0.9649828820761148,
+        "precision": 0.9368299598400759,
+        "f1": 0.950698044241691,
+        "observed_test_fpr": 0.028943848294990707,
+        "macro_attack_family_recall": 0.673017131874377
       },
       "transformer_nll_z": {
-        "recall": 0.027261537554403303,
-        "precision": 0.647313615680784,
-        "f1": 0.05231963957974546,
-        "observed_test_fpr": 0.0066070954352765296,
-        "macro_attack_family_recall": 0.009856397173390643
+        "recall": 0.03650595349968491,
+        "precision": 0.6728019832240976,
+        "f1": 0.06925420298416682,
+        "observed_test_fpr": 0.007897204381452593,
+        "macro_attack_family_recall": 0.02354818810853616
       }
     }
   },
   "threshold_drift": {
     "artifacts": [
-      "outputs/runs/threshold_drift/seed-42/threshold_drift.json",
-      "outputs/runs/threshold_drift/seed-43/threshold_drift.json",
-      "outputs/runs/threshold_drift/seed-44/threshold_drift.json"
+      "outputs/runs/rebaseline/threshold_drift/seed-42/threshold_drift.json",
+      "outputs/runs/rebaseline/threshold_drift/seed-43/threshold_drift.json",
+      "outputs/runs/rebaseline/threshold_drift/seed-44/threshold_drift.json"
     ],
     "score": "combo_score",
     "bundle_seeds": [
@@ -579,34 +582,34 @@
         "labels_used_for_threshold": true,
         "daily_fpr": {
           "2017-07-05": {
-            "mean": 0.013689714255236877,
-            "std": 0.0005014236424489886,
+            "mean": 0.011728802485432751,
+            "std": 0.0009104445985224245,
             "n_runs": 3
           },
           "2017-07-06": {
-            "mean": 0.08413441519273053,
-            "std": 0.0010193047236089397,
+            "mean": 0.08262526024945031,
+            "std": 0.0004811026185225135,
             "n_runs": 3
           },
           "2017-07-07": {
-            "mean": 0.016482343142084382,
-            "std": 0.0023903554794952797,
+            "mean": 0.005792174268895395,
+            "std": 0.00011815256496081037,
             "n_runs": 3
           }
         },
         "max_daily_fpr": {
-          "mean": 0.08413441519273053,
-          "std": 0.0010193047236089397,
+          "mean": 0.08262526024945031,
+          "std": 0.0004811026185225135,
           "n_runs": 3
         },
         "mean_daily_recall": {
-          "mean": 0.9302905548295053,
-          "std": 0.004057707057089685,
+          "mean": 0.9133965173308972,
+          "std": 0.004664405188030559,
           "n_runs": 3
         },
         "mean_daily_macro_attack_family_recall": {
-          "mean": 0.6340008264349081,
-          "std": 0.0037367003018859615,
+          "mean": 0.615327645579851,
+          "std": 0.006883870514774356,
           "n_runs": 3
         }
       },
@@ -614,34 +617,34 @@
         "labels_used_for_threshold": true,
         "daily_fpr": {
           "2017-07-05": {
-            "mean": 0.013689714255236877,
-            "std": 0.0005014236424489886,
+            "mean": 0.011728802485432751,
+            "std": 0.0009104445985224245,
             "n_runs": 3
           },
           "2017-07-06": {
-            "mean": 0.07125328352110209,
-            "std": 0.01118621234922723,
+            "mean": 0.0715599400696593,
+            "std": 0.006262011153777357,
             "n_runs": 3
           },
           "2017-07-07": {
-            "mean": 0.0010745470184510698,
-            "std": 2.5267156219257776e-05,
+            "mean": 0.001077099386665918,
+            "std": 5.0919585963149e-05,
             "n_runs": 3
           }
         },
         "max_daily_fpr": {
-          "mean": 0.07125328352110209,
-          "std": 0.01118621234922723,
+          "mean": 0.0715599400696593,
+          "std": 0.006262011153777357,
           "n_runs": 3
         },
         "mean_daily_recall": {
-          "mean": 0.8806930934002462,
-          "std": 0.0037439959607553767,
+          "mean": 0.8735384809392982,
+          "std": 0.004764749200926394,
           "n_runs": 3
         },
         "mean_daily_macro_attack_family_recall": {
-          "mean": 0.598912056008813,
-          "std": 0.0019924538494415023,
+          "mean": 0.5881366681775055,
+          "std": 0.006149347569858139,
           "n_runs": 3
         }
       },
@@ -649,34 +652,34 @@
         "labels_used_for_threshold": false,
         "daily_fpr": {
           "2017-07-05": {
-            "mean": 0.0004783524674320306,
-            "std": 2.3571168886306945e-06,
+            "mean": 0.000594190434284038,
+            "std": 3.5140020004646884e-05,
             "n_runs": 3
           },
           "2017-07-06": {
-            "mean": 2.724106395812659e-05,
-            "std": 3.968649048386187e-06,
+            "mean": 3.191096063666258e-05,
+            "std": 4.402820811777776e-06,
             "n_runs": 3
           },
           "2017-07-07": {
-            "mean": 0.0006840346815793034,
-            "std": 4.152340425313855e-05,
+            "mean": 0.0006338381066872898,
+            "std": 4.3431944991701296e-05,
             "n_runs": 3
           }
         },
         "max_daily_fpr": {
-          "mean": 0.0006840346815793034,
-          "std": 4.152340425313855e-05,
+          "mean": 0.0006345871588796537,
+          "std": 4.3253746389665305e-05,
           "n_runs": 3
         },
         "mean_daily_recall": {
-          "mean": 0.5299923804977248,
-          "std": 0.0029366046900380412,
+          "mean": 0.5264069847791045,
+          "std": 0.00785774220758814,
           "n_runs": 3
         },
         "mean_daily_macro_attack_family_recall": {
-          "mean": 0.34416858714577075,
-          "std": 0.002014022499070017,
+          "mean": 0.3422178605022879,
+          "std": 0.005219794542118847,
           "n_runs": 3
         }
       }

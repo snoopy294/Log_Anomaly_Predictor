@@ -1,4 +1,4 @@
-.PHONY: train train-cicids results test serve demo select ablate drift explain-fp
+.PHONY: train train-cicids rebaseline results test serve demo select ablate drift explain-fp
 
 # Quick run on the tiny synthetic sample (no attack labels, so no detection metrics)
 train:
@@ -11,6 +11,11 @@ train-cicids:
 	  --split_mode cicids_days \
 	  --dst_top_n 200 --bytes_num_buckets 8 --epochs 20 \
 	  --train_only_label BENIGN --alert_score combo_score --target_fpr 0.01 --plot
+
+# Retrain seeds 42-44 and regenerate every published result, the summary, and the README tables.
+# Resumable: finished steps are skipped. Delete outputs/runs/rebaseline to start over.
+rebaseline:
+	bash scripts/rebaseline.sh
 
 # Regenerate README results tables from the consolidated benchmark summary
 results:

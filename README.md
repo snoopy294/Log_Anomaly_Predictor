@@ -35,6 +35,11 @@ flowchart TD
   full time-bearing UNSW-NB15 release (2.54M flows) with no UNSW tuning. This is a
   transfer stress test, not a selection input. A UNSW-trained model is out of scope.
 
+Results below come from bundles retrained by `scripts/rebaseline.sh` on code from `eb3d86ac` or later
+(`outputs/runs/rebaseline/`). The R1 fix changed the July 3 training population, so these bundles
+differ from the released v1.0.0 bundle in `models/detector_bundle` (threshold 4.31253 here, 4.20982
+there). The released bundle's earlier figures were recall 95.6%, macro family recall 64.9%, test FPR 3.97%.
+
 Large source datasets are ignored by Git; each run manifest records source SHA-256,
 row and label counts, exact temporal boundaries, configuration, seed, and environment.
 
@@ -45,64 +50,64 @@ All headline values use thresholds frozen on held-out benign calibration traffic
 
 | Dataset / experiment | Seeds | Recall | Macro family recall | Precision | F1 | Test FPR | Benign alerts / 10k | Batch-1 p95 latency (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| CICIDS2017 (cicids_days split) | 42, 43, 44 | 95.37 ± 0.48% | 65.25 ± 0.39% | 91.60 ± 0.10% | 93.44 ± 0.22% | 4.01 ± 0.06% | 401.42 ± 5.98 | 29.13 ± 3.98 |
-| UNSW-NB15 zero-shot (frozen CICIDS seed 42) | frozen | 0.56% | 1.10% | 1.26% | 0.77% | 6.36% | 635.98 | n/a |
+| CICIDS2017 (cicids_days split) | 42, 43, 44 | 93.09 ± 0.76% | 63.46 ± 0.72% | 92.34 ± 0.07% | 92.71 ± 0.37% | 3.54 ± 0.05% | 354.18 ± 5.14 | 30.02 ± 5.35 |
+| UNSW-NB15 zero-shot (frozen CICIDS seed 42) | frozen | 0.29% | 0.80% | 0.86% | 0.43% | 4.83% | 482.87 | n/a |
 
 **Per-attack-family recall: CICIDS2017 (cicids_days split)** (frozen threshold; mean ± std over runs)
 
 | Attack family | Test samples | Recall |
 |---|---:|---:|
-| DoS Hulk | 230,123 | 99.22 ± 0.05% |
-| PortScan | 158,804 | 99.73 ± 0.00% |
-| DDoS | 128,025 | 85.12 ± 2.09% |
-| DoS GoldenEye | 10,293 | 95.83 ± 0.39% |
-| DoS slowloris | 5,796 | 82.62 ± 3.07% |
-| DoS Slowhttptest | 5,499 | 96.01 ± 0.10% |
-| Bot | 1,952 | 0.07 ± 0.02% |
-| Web Attack – Brute Force | 1,507 | 89.98 ± 0.90% |
-| Web Attack – XSS | 652 | 88.96 ± 0.66% |
+| DoS Hulk | 230,123 | 98.99 ± 0.11% |
+| PortScan | 158,804 | 99.71 ± 0.01% |
+| DDoS | 128,025 | 76.00 ± 2.78% |
+| DoS GoldenEye | 10,293 | 95.30 ± 0.38% |
+| DoS slowloris | 5,796 | 82.15 ± 6.12% |
+| DoS Slowhttptest | 5,499 | 95.93 ± 0.08% |
+| Bot | 1,952 | 0.05 ± 0.00% |
+| Web Attack – Brute Force | 1,507 | 89.43 ± 0.51% |
+| Web Attack – XSS | 652 | 87.63 ± 0.69% |
 | Infiltration | 23 | 0.00 ± 0.00% |
 | Web Attack – Sql Injection | 21 | 0.00 ± 0.00% |
-| Heartbleed | 11 | 45.45 ± 0.00% |
+| Heartbleed | 11 | 36.36 ± 0.00% |
 
 **Per-attack-family recall: UNSW-NB15 zero-shot (frozen CICIDS seed 42)** (frozen threshold; single run)
 
 | Attack family | Test samples | Recall |
 |---|---:|---:|
-| Generic | 215,470 | 0.05% |
-| Exploits | 44,437 | 1.56% |
-| Fuzzers | 24,245 | 2.62% |
-| DoS | 16,339 | 1.32% |
-| Reconnaissance | 13,952 | 0.84% |
-| Analysis | 2,677 | 0.34% |
-| Backdoor | 2,329 | 0.90% |
+| Generic | 215,470 | 0.02% |
+| Exploits | 44,437 | 0.77% |
+| Fuzzers | 24,245 | 1.38% |
+| DoS | 16,339 | 0.72% |
+| Reconnaissance | 13,952 | 0.57% |
+| Analysis | 2,677 | 0.15% |
+| Backdoor | 2,329 | 0.13% |
 | Shellcode | 1,503 | 0.00% |
-| Worms | 174 | 2.30% |
+| Worms | 174 | 3.45% |
 
 **Candidate selection** (CICIDS2017 July 4 development labels only; each threshold at 1% development FPR)
 
 | Candidate | Macro family recall | Precision | Dev FPR |
 |---|---:|---:|---:|
-| transformer_nll | 0.00% | 0.00% | 1.00% |
-| equal_weight_combined (selected) | 73.94% | 74.11% | 1.00% |
-| multi_timescale | 0.00% | 0.00% | 1.00% |
-| isolation_forest | 0.15% | 0.54% | 1.00% |
+| transformer_nll | 0.03% | 0.11% | 1.00% |
+| equal_weight_combined (selected) | 73.84% | 74.08% | 1.00% |
+| multi_timescale | 3.42% | 12.78% | 1.00% |
+| isolation_forest | 0.12% | 0.43% | 1.00% |
 
 **Ablation** (seed 42 bundle; each score's threshold calibrated on July 4 benign traffic, applied unchanged to July 5–7)
 
 | Score | Recall | Macro family recall | Precision | Test FPR |
 |---|---:|---:|---:|---:|
-| combo_score | 95.60% | 64.89% | 91.63% | 3.88% |
-| combo_without_nll | 97.83% | 67.89% | 93.99% | 2.78% |
-| transformer_nll_z | 2.73% | 0.99% | 64.73% | 0.66% |
+| combo_score | 94.16% | 64.46% | 92.26% | 3.51% |
+| combo_without_nll | 96.50% | 67.30% | 93.68% | 2.89% |
+| transformer_nll_z | 3.65% | 2.35% | 67.28% | 0.79% |
 
 **Threshold drift** (seeds 42, 43, 44 bundles; mean ± std, `combo_score`; target FPR 1.00%; each day thresholded using earlier days only)
 
 | Threshold policy | Labels used | 07-05 FPR | 07-06 FPR | 07-07 FPR | Max daily FPR | Mean daily recall | Mean daily macro family recall |
 |---|---|---:|---:|---:|---:|---:|---:|
-| frozen | yes | 1.37 ± 0.05% | 8.41 ± 0.10% | 1.65 ± 0.24% | 8.41 ± 0.10% | 93.03 ± 0.41% | 63.40 ± 0.37% |
-| prev_day_benign | yes | 1.37 ± 0.05% | 7.13 ± 1.12% | 0.11 ± 0.00% | 7.13 ± 1.12% | 88.07 ± 0.37% | 59.89 ± 0.20% |
-| prev_day_unlabeled | no | 0.05 ± 0.00% | 0.00 ± 0.00% | 0.07 ± 0.00% | 0.07 ± 0.00% | 53.00 ± 0.29% | 34.42 ± 0.20% |
+| frozen | yes | 1.17 ± 0.09% | 8.26 ± 0.05% | 0.58 ± 0.01% | 8.26 ± 0.05% | 91.34 ± 0.47% | 61.53 ± 0.69% |
+| prev_day_benign | yes | 1.17 ± 0.09% | 7.16 ± 0.63% | 0.11 ± 0.01% | 7.16 ± 0.63% | 87.35 ± 0.48% | 58.81 ± 0.61% |
+| prev_day_unlabeled | no | 0.06 ± 0.00% | 0.00 ± 0.00% | 0.06 ± 0.00% | 0.06 ± 0.00% | 52.64 ± 0.79% | 34.22 ± 0.52% |
 
 Diagnostic ROC-derived TPR values, when present in artifacts, are not frozen-threshold results.
 <!-- RESULTS:END -->
@@ -119,28 +124,42 @@ published even when they are lower than earlier experiments.
   (Bot, Infiltration, SQL injection) are close to undetected. The macro family recall column
   weights every family equally and is the fairer single number. See the per-family table.
 - **The Transformer is not doing the detecting.** Its per-entity NLL z-score alone reaches
-  2.7% test recall at its frozen 1%-FPR threshold (ROC-AUC ≈ 0.70), and 0% macro family
+  3.7% test recall at its frozen 1%-FPR threshold (ROC-AUC ≈ 0.71), and 0.03% macro family
   recall on the development day. Detection comes from `combo_score`, a mean of robust z-scores
   over seven behavioral window features plus NLL as an eighth. The ablation table shows what
   removing the NLL feature does.
-- **The NLL feature hurts:** removing it raises macro family recall from 64.89% to 67.89%.
+- **The NLL feature hurts:** removing it raises macro family recall from 64.46% to 67.30%, raises recall from
+  94.16% to 96.50%, and lowers test FPR from 3.51% to 2.89% (seed 42).
+- **A behavior-only scorer does as well, about 16x faster** (`scripts/evaluate_behavior.py`,
+  seed 42, exploratory). Dropping the model call and recalibrating on July 4 benign traffic
+  (threshold 3.888) gives 96.5% recall at 2.9% test FPR, against 94.2% at 3.6% for
+  `combo_score`, and catches 16 of 29 attack episodes against 14. Scoring July 5–7 takes 4.6 s
+  against 75.5 s. The policy written down beforehand (`scripts/review_policy.md`) keeps the
+  Transformer only if it adds at least 1 point of recall in the top 1% of flows; it adds none
+  (3.17% vs 3.18%). That budget is a weak test, though: attacks are 29% of test rows, so no score
+  can exceed 3.18% there. These July 5–7 labels were seen before, so this is not a release decision.
+- **Coverage.** The same script accounts for every row as scored, warming up, invalid or dropped.
+  126,922 July 5–7 rows (126,905 benign) are still warming up and unscored, so all-row FPR (2.6%) is lower than
+  eligible-row FPR (2.9%). Rows sharing a timestamp have no defined order: shuffling ties moves a
+  flow's score percentile by 13 points on average (95th percentile 36), and changes which rows are
+  eligible for 4,435 of them.
 - **The 1% FPR target does not hold on later days, and the miss is mostly one day.**
   Thresholds are calibrated on July 4 benign traffic; across July 5–7 the observed FPR is
-  about 4.0%. Split by day (threshold-drift table, mean of three seeds), July 5 and 7 land
-  near target (1.4%, 1.7%) and July 6 reaches 8.4%, where precision drops to about 5%. Nightly
-  recalibration does not fix it: retuning on the previous day's benign rows still gives 7.1% on
+  about 3.5%. Split by day (threshold-drift table, mean of three seeds), July 5 and 7 land
+  near target (1.2%, 0.6%) and July 6 reaches 8.3%, where precision drops to about 5%. Nightly
+  recalibration does not fix it: retuning on the previous day's benign rows still gives 7.2% on
   July 6, because July 6 does not look like July 5. Label-free retuning on all of the previous
   day's traffic holds FPR under 0.1%, but attack-heavy days push the threshold up and mean daily
-  recall falls from 93% to 53% (0% on July 6). Every seed shows the same pattern. The frozen
-  threshold's largest per-day standard deviation is 0.24 points; the largest overall is 1.1
+  recall falls from 91% to 53% (0% on July 6). Every seed shows the same pattern. The frozen
+  threshold's largest per-day standard deviation is 0.09 points; the largest overall is 0.63
   points (previous-day benign retuning on July 6). A fixed false-positive budget needs either a
   calibration window longer than one day or a per-entity baseline that adapts. A
   previous-day quantile is not enough.
   - **Most of the July 6 excess appears to be mislabeled attack traffic, not benign drift.**
-    `scripts/explain_false_positives.py` (seed 42) attributes 91.8% of July 6's 36,471 benign
+    `scripts/explain_false_positives.py` (seed 42) attributes 91.6% of July 6's 35,527 benign
     alerts to a single source, 192.168.10.8, the host compromised in the Infiltration attack.
     Without that source, July 6's FPR is 0.88%, under target. The alerts land on internal hosts
-    (192.168.10.{5,14,15,50,9,16}) in the 3 PM hour, the Infiltration window (FPR 26.7% in that
+    (192.168.10.{5,14,15,50,9,16}) in the 3 PM hour, the Infiltration window (FPR 25.9% in that
     hour), driven by NLL and `dst_top_share`. This looks like the infected host's internal port
     scan: .8 sends most of these hosts nothing for the rest of the day (192.168.10.50 gets 19–82
     flows an hour), then 3,900–10,100 flows each in that hour. Only 36 rows in the whole dataset are
@@ -148,9 +167,9 @@ published even when they are lower than earlier experiments.
     much of that phase BENIGN (Engelen et al., 2021, *Troubleshooting an Intrusion Detection
     Dataset: the CICIDS2017 Case Study*). The published metrics keep the dataset's labels as they
     are, so July 6's FPR is probably overstated and its precision understated. July 5 and 7 show
-    ordinary concentration instead: one destination gets 50% (192.168.10.5) and 64% (172.16.0.1)
-    of the day's alerts. 172.16.0.1 is the firewall address and is cold-start, so it has no
-    per-entity baseline.
+    ordinary concentration instead: 192.168.10.5 is the top destination on both days, with 55%
+    and 20% of the day's benign alerts. Cold-start destinations (no per-entity baseline) account
+    for under 2% of benign alerts on either day.
 - **Fixed data bug: afternoon timestamps were out of order.** CICIDS2017 writes a 12-hour
   clock with no AM/PM marker. Earlier versions of `cicids_to_clean.py` and
   `cicids_into_clean.R` parsed it as-is, so afternoon flows (the capture runs from about 8 AM
@@ -160,27 +179,27 @@ published even when they are lower than earlier experiments.
   has been rerun on the corrected data.
 - **Selection order.** The development-only candidate selection was run after the 3-seed test
   results were first published. It independently chose the same score (`equal_weight_combined`
-  is the bundle's `combo_score`) at the same threshold (4.20982 for seed 42), so the published
+  is the bundle's `combo_score`) at the same threshold (4.31253 for the rebaselined seed 42), so the published
   test numbers are the selected candidate's. The pre-registered order (select, then test) was
   not followed, though, and the selection was run on seed 42 only.
 - **The detector does not transfer to another network.** On UNSW-NB15, the frozen seed-42
-  bundle catches 0.56% of attacks (1.10% macro family recall) while flagging 6.36% of benign
-  flows, so precision is 1.3%. Vocabulary is not the problem: every UNSW event maps to a known
+  bundle catches 0.29% of attacks (0.80% macro family recall) while flagging 4.83% of benign
+  flows, so precision is 0.86%. UNSW flows are now ordered by when their bytes are known
+  (flow end, `Ltime`), not flow start. Vocabulary is not the problem: every UNSW event maps to a known
   CICIDS port-class token (unknown-token rate 0%). The scores still rank somewhat (ROC-AUC 0.74),
   but a threshold calibrated on CICIDS benign traffic means nothing on a different network's
   baseline. The CICIDS results above describe a detector calibrated on its own network, and any
   new deployment needs its own benign calibration window at least.
-- **Alert suppression is off.** A 300-second per-entity cooldown removes 99.97% of alerts but
-  also about 97% of recall (most attacks arrive as dense bursts), so it is disabled by default.
+- **Alert suppression is off.** On the July 4 development day, a 300-second per-entity cooldown
+  removes 97% of alerts (14,277 → 412 for seed 42) but keeps only 0.2% recall, because most
+  attacks arrive as dense bursts on one entity. It is disabled by default in all three seeds.
   That on/off decision was made on test-split labels in the released run. `new.py` now makes it
   on the validation split only (`select_suppression_policy`), freezes it into the bundle, and
   reports frozen-test metrics for both the raw threshold and the deployed policy under
   `metrics_summary.json` → `suppression.frozen_test`. The released bundle ships with suppression
   off, so its deployed policy equals the raw threshold and the published numbers describe it.
-  **Caveat:** the 99.97% / 97% figures were measured before a timestamp-unit fix: pandas 3 stores
-  parsed times in microseconds, which the run decoded as nanoseconds, compressing time 1000x so
-  the 300-second cooldown effectively spanned days. They overstate suppression and need a rerun.
-  Raw-threshold detection metrics do not depend on elapsed time and are unaffected.
+  Earlier versions of this README quoted a 99.97% reduction; that run decoded pandas 3
+  microsecond timestamps as nanoseconds, so the cooldown effectively spanned days.
 - **Testbed data.** CICIDS2017 and UNSW-NB15 are generated lab traffic. These numbers are not a
   claim about production performance.
 
@@ -290,7 +309,14 @@ Under WSL, if TensorFlow logs "Cannot dlopen some GPU libraries" and falls back 
 add the pip-installed cuSOLVER to the library path:
 `export LD_LIBRARY_PATH=$CONDA_PREFIX/lib/python3.11/site-packages/nvidia/cusolver/lib`.
 
-Consolidate reviewed artifacts into the README data source:
+Every published number is regenerated by one resumable command (about 1 hour on a GPU), which
+runs everything below and then rewrites `outputs/benchmark_summary.json` and the results block:
+
+```bash
+make rebaseline   # under WSL: PYTHON=$CONDA_PREFIX/bin/python make rebaseline
+```
+
+To consolidate by hand instead (paths for the released-bundle runs):
 
 ```bash
 python scripts/consolidate_benchmarks.py \
