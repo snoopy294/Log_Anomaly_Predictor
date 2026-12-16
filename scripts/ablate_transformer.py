@@ -1,12 +1,21 @@
 """Phase D: exploratory multi-seed Transformer ablation under EVALUATION_PROTOCOL.md.
 
 Scores July 4 (calibration) and July 5-7 (test) as one stream so test entities
-start warm, exactly like scripts/ablate_nll.py. Every configuration is evaluated
-on the same rows: those every configuration scores.
+start warm (the canonical "carried" context policy, research.carried_stream),
+exactly like scripts/ablate_nll.py. Every configuration is evaluated on the same
+rows: those every configuration scores.
 
     python scripts/ablate_transformer.py score --seeds 42 43 44 45 46
     python scripts/ablate_transformer.py cost --config full --seed 42
     python scripts/ablate_transformer.py aggregate
+
+Provenance: every seed file records a fingerprint (protocol, source data,
+evaluation configuration) and the digest of the exact event IDs it scored.
+`score` refuses to reuse a seed file whose fingerprint no longer matches;
+pass --root to write a clean rebuild into a new directory instead.
+`aggregate` refuses runs that disagree on seeds, fingerprint, scored event
+IDs, hour blocks or attack families (--allow-legacy accepts runs written
+before fingerprints existed and records which checks it could not apply).
 
 Status: exploratory. The July 5-7 labels have informed earlier decisions.
 """
@@ -27,7 +36,7 @@ from benchmark_metrics import calibrate_threshold, is_benign
 from datasets import cicids_day_split, sha256_file
 from detector_bundle import DetectorRuntime, load_detector_bundle
 from new import combo_score, fit_window_baselines, load_and_adapt_events, robust_window_z
-from research import behavior_bundle, raw_scores
+from research import CARRIED_CONTEXT, behavior_bundle, carried_stream, event_id_digest, raw_scores
 
 TARGETS = (0.001, 0.005, 0.01, 0.03, 0.05)
 BUDGETS = (100, 500, 2000)
@@ -46,9 +55,7 @@ def bundle_dir(seed: int) -> str:
 def load_stream(csv: str):
     events = load_and_adapt_events(csv, fmt="clean")
     train, dev, test = cicids_day_split(events)
-    stream = pd.concat([dev, test], ignore_index=True)
-    stream["event_row_id"] = np.arange(len(stream))
-    stream["is_test"] = np.arange(len(stream)) >= len(dev)
+    stream = carried_stream(dev, test)
     train_benign = train.loc[is_benign(train["Label"])]
     return train_benign, stream
 
@@ -73,7 +80,8 @@ def score_all(stream: pd.DataFrame, train_benign: pd.DataFrame, seed: int) -> pd
     np.testing.assert_allclose(behavior.loc[common, "score"], full.loc[common, "score_without_nll"],
                                rtol=0, atol=1e-9)
     statistical = statistical_scores(train_benign, stream, seed)
-    out = stream.loc[common, ["timestamp", "entity_id", "Label", "event_row_id", "is_test"]].copy()
+    keep = ["timestamp", "entity_id", "Label", "event_row_id", "is_test"]
+    out = stream.loc[common, keep + (["source_row_id"] if "source_row_id" in stream else [])].copy()
     out["full"] = full.loc[common, "score"]
     out["without_nll"] = full.loc[common, "score_without_nll"]
     out["without_transformer"] = behavior.loc[common, "score"]
@@ -158,25 +166,57 @@ def evaluate(frame: pd.DataFrame, column: str, episodes: pd.Series) -> tuple[dic
     return result, blocks
 
 
+def evaluation_config() -> dict:
+    """Everything besides data, protocol and bundle that changes a seed file's numbers."""
+    return {"targets": list(TARGETS), "budgets": list(BUDGETS), "configs": list(CONFIGS),
+            "reference": REFERENCE, "primary": list(PRIMARY),
+            "episode_gap_seconds": EPISODE_GAP.total_seconds(), "context_policy": CARRIED_CONTEXT}
+
+
+def fingerprint(csv: str, protocol: str = "EVALUATION_PROTOCOL.md") -> dict:
+    return {"protocol_sha256": sha256_file(protocol), "source_sha256": sha256_file(csv),
+            "evaluation_config": evaluation_config()}
+
+
+def stale_fields(existing: dict, current: dict) -> list[str]:
+    """Fingerprint keys whose recorded value differs from (or is missing in) a seed file."""
+    return [k for k, v in current.items() if existing.get(k) != v]
+
+
+def population(frame: pd.DataFrame) -> dict:
+    key = "source_row_id" if "source_row_id" in frame else "event_row_id"
+    test, calib = frame.loc[frame.is_test, key], frame.loc[~frame.is_test, key]
+    return {"key": key, "test_event_id_sha256": event_id_digest(test),
+            "calibration_event_id_sha256": event_id_digest(calib)}
+
+
 def cmd_score(args):
+    root = Path(args.root)
     train_benign, stream = load_stream(args.csv)
-    meta = {"status": "exploratory", "protocol_sha256": sha256_file("EVALUATION_PROTOCOL.md"),
-            "source_sha256": sha256_file(args.csv), "stream_rows": int(len(stream))}
+    current = fingerprint(args.csv)
+    meta = {"status": "exploratory", **current, "stream_rows": int(len(stream))}
     for seed in args.seeds:
-        target = ROOT / f"seed-{seed}.json"
+        target = root / f"seed-{seed}.json"
+        bundle, _ = load_detector_bundle(bundle_dir(seed), load_model=False)
         if target.exists():
-            print(f"skip seed {seed}")
+            stale = stale_fields(json.loads(target.read_text(encoding="utf-8")),
+                                 {**current, "bundle_hashes": bundle.get("hashes")})
+            if stale:
+                raise SystemExit(f"{target} was produced under a different {', '.join(stale)}; "
+                                 f"refusing to reuse it. Rerun into a new directory with --root.")
+            print(f"skip seed {seed} (fingerprint matches)")
             continue
         start = perf_counter()
         frame = score_all(stream, train_benign, seed)
         episodes = attack_episodes(frame.loc[frame.is_test])
         out = {**meta, "seed": seed, "bundle": bundle_dir(seed),
+               "bundle_hashes": bundle.get("hashes"),
                "common_rows": {"calibration": int((~frame.is_test).sum()), "test": int(frame.is_test.sum())},
-               "configs": {}, "blocks": {}}
+               "population": population(frame), "configs": {}, "blocks": {}}
         for column in CONFIGS:
             out["configs"][column], out["blocks"][column] = evaluate(frame, column, episodes)
         out["seconds"] = perf_counter() - start
-        ROOT.mkdir(parents=True, exist_ok=True)
+        root.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(out, allow_nan=False), encoding="utf-8")
         print(f"seed {seed}: {out['seconds']:.0f}s", flush=True)
 
@@ -205,8 +245,9 @@ def cmd_cost(args):
                          f"isolation_forest; without_nll and transformer_only share full's pipeline")
     seconds = perf_counter() - start
     peak_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    ROOT.mkdir(parents=True, exist_ok=True)
-    (ROOT / f"cost-{args.config}.json").write_text(json.dumps({
+    root = Path(args.root)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / f"cost-{args.config}.json").write_text(json.dumps({
         "config": args.config, "seed": args.seed, "rows": int(len(stream)), "seconds": seconds,
         "rows_per_second": len(stream) / seconds, "peak_rss_mb": peak_kb / 1024,
         "rss_after_data_load_mb": base_kb / 1024,
@@ -230,8 +271,79 @@ def _macro(attacks, caught):
         return np.nanmean(np.where(attacks > 0, caught / attacks, np.nan), axis=-1)
 
 
+class IncompatibleRuns(ValueError):
+    pass
+
+
+def validate_runs(named_runs: dict, expected_seeds, *, allow_legacy: bool = False) -> dict:
+    """Refuse to pool seed files that do not describe the same experiment.
+
+    named_runs maps file stem ("seed-42") to its parsed JSON. Returns the
+    provenance record for the summary: which checks passed and, under
+    allow_legacy, which could not be applied because the files predate them.
+    """
+    if not named_runs:
+        raise IncompatibleRuns("no seed files to aggregate")
+    problems, skipped = [], []
+    seeds = [r.get("seed") for r in named_runs.values()]
+    for stem, run in named_runs.items():
+        if stem != f"seed-{run.get('seed')}":
+            problems.append(f"{stem} records seed {run.get('seed')}")
+    if len(set(seeds)) != len(seeds):
+        problems.append(f"duplicate seeds {sorted(seeds)}")
+    if sorted(set(seeds)) != sorted(set(expected_seeds)):
+        problems.append(f"seed set {sorted(set(seeds))} != expected {sorted(set(expected_seeds))}")
+
+    def same(label, get, *, legacy_ok=False):
+        values = {stem: get(run) for stem, run in named_runs.items()}
+        present = {k: v for k, v in values.items() if v is not None}
+        if len(present) < len(values):
+            if legacy_ok and allow_legacy and not present:
+                skipped.append(label)
+                return
+            missing = sorted(set(values) - set(present))
+            problems.append(f"{label} not recorded in {missing}")
+            return
+        distinct = {json.dumps(v, sort_keys=True) for v in present.values()}
+        if len(distinct) > 1:
+            problems.append(f"{label} differs across runs: {present}")
+
+    same("protocol_sha256", lambda r: r.get("protocol_sha256"))
+    same("source_sha256", lambda r: r.get("source_sha256"))
+    same("stream_rows", lambda r: r.get("stream_rows"))
+    same("common_rows", lambda r: r.get("common_rows"))
+    same("evaluation_config", lambda r: r.get("evaluation_config"), legacy_ok=True)
+    same("test_event_id_sha256", lambda r: (r.get("population") or {}).get("test_event_id_sha256"),
+         legacy_ok=True)
+    same("calibration_event_id_sha256",
+         lambda r: (r.get("population") or {}).get("calibration_event_id_sha256"), legacy_ok=True)
+    for run in named_runs.values():
+        missing = set(CONFIGS) - set(run.get("configs", {})) | set(CONFIGS) - set(run.get("blocks", {}))
+        if missing:
+            problems.append(f"seed {run.get('seed')} lacks configs {sorted(missing)}")
+    if not problems:
+        # Bootstrap pools hour blocks and family columns by position: they must align
+        # across every run and configuration.
+        same("hour blocks", lambda r: [r["blocks"][c]["hours"] for c in CONFIGS])
+        same("attack families", lambda r: [r["blocks"][c]["families"] for c in CONFIGS])
+        for run in named_runs.values():
+            for c in CONFIGS:
+                if run["blocks"][c]["hours"] != run["blocks"][REFERENCE]["hours"] or \
+                        run["blocks"][c]["families"] != run["blocks"][REFERENCE]["families"]:
+                    problems.append(f"seed {run['seed']} {c} blocks misaligned with {REFERENCE}")
+    if problems:
+        raise IncompatibleRuns("; ".join(problems))
+    return {"validated": True, "seeds": sorted(seeds), "checks_not_applicable_legacy": skipped}
+
+
 def cmd_aggregate(args):
-    runs = [json.loads(p.read_text()) for p in sorted(ROOT.glob("seed-*.json"))]
+    root = Path(args.root)
+    named = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted(root.glob("seed-*.json"))}
+    try:
+        provenance = validate_runs(named, args.seeds, allow_legacy=args.allow_legacy)
+    except IncompatibleRuns as exc:
+        raise SystemExit(f"refusing to aggregate {root}: {exc}")
+    runs = [named[f"seed-{s}"] for s in sorted(args.seeds)]
     seeds = [r["seed"] for r in runs]
 
     def metric(run, config, path):
@@ -297,8 +409,10 @@ def cmd_aggregate(args):
         boot[config] = {"mean": float(diffs.mean()), "p2.5": float(np.percentile(diffs, 2.5)),
                         "p97.5": float(np.percentile(diffs, 97.5))}
 
-    costs = {p.stem.removeprefix("cost-"): json.loads(p.read_text()) for p in ROOT.glob("cost-*.json")}
+    costs = {p.stem.removeprefix("cost-"): json.loads(p.read_text()) for p in root.glob("cost-*.json")}
+    provenance["protocol_matches_current"] = runs[0]["protocol_sha256"] == sha256_file("EVALUATION_PROTOCOL.md")
     summary = {"status": "exploratory", "seeds": seeds, "reference": REFERENCE,
+               "context_policy": CARRIED_CONTEXT, "provenance": provenance,
                "primary_endpoint": "/".join(PRIMARY),
                "protocol_sha256": runs[0]["protocol_sha256"],
                "common_rows": runs[0]["common_rows"],
@@ -306,13 +420,16 @@ def cmd_aggregate(args):
                "metrics": table, "per_family_frozen_1pct": per_family,
                "hour_block_bootstrap_primary": {"resamples": args.resamples, "hours": hours, **{"diffs": boot}},
                "cost": costs}
-    (ROOT / "summary.json").write_text(json.dumps(_finite(summary), indent=2, allow_nan=False), encoding="utf-8")
+    out = Path(args.out) if args.out else root / "summary.json"
+    out.write_text(json.dumps(_finite(summary), indent=2, allow_nan=False), encoding="utf-8")
     print(json.dumps({k: summary[k] for k in ("seeds", "seed_dependent", "hour_block_bootstrap_primary")}, indent=1))
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--csv", default="data/cicids_clean.csv")
+    parser.add_argument("--root", default=str(ROOT),
+                        help="run directory; use a new one for a clean rebuild (history is never overwritten)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("score")
     s.add_argument("--seeds", type=int, nargs="+", default=[42, 43, 44, 45, 46])
@@ -321,6 +438,11 @@ def main():
     c.add_argument("--seed", type=int, default=42)
     a = sub.add_parser("aggregate")
     a.add_argument("--resamples", type=int, default=2000)
+    a.add_argument("--seeds", type=int, nargs="+", default=[42, 43, 44, 45, 46],
+                   help="the complete seed set the summary must contain")
+    a.add_argument("--allow-legacy", action="store_true",
+                   help="accept seed files written before fingerprints and event-ID digests existed")
+    a.add_argument("--out", help="summary path (default <root>/summary.json)")
     args = parser.parse_args()
     {"score": cmd_score, "cost": cmd_cost, "aggregate": cmd_aggregate}[args.cmd](args)
 

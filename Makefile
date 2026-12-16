@@ -13,9 +13,10 @@ train-cicids:
 	  --train_only_label BENIGN --alert_score combo_score --target_fpr 0.01 --plot
 
 # Retrain seeds 42-44 and regenerate every published result, the summary, and the README tables.
-# Resumable: finished steps are skipped. Delete outputs/runs/rebaseline to start over.
+# Resumable while inputs match $(REBASELINE_OUT)/inputs.json; stops if data or scoring code changed.
+# Clean rebuild into a new directory: make rebaseline REBASELINE_OUT=outputs/runs/rebaseline-YYYYMMDD
 rebaseline:
-	bash scripts/rebaseline.sh
+	REBASELINE_OUT=$(or $(REBASELINE_OUT),outputs/runs/rebaseline) bash scripts/rebaseline.sh
 
 # Regenerate README results tables from the consolidated benchmark summary
 results:
